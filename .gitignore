@@ -1,0 +1,33 @@
+# This is a private coaching workspace. Publish only these reviewed code paths.
+# Root notes, athlete data, books, local configuration and task logs stay private.
+/*
+!/.gitignore
+!/mobile-prototype/
+!/hosted-test/
+!/.opencode/
+/.opencode/*
+!/.opencode/agents/
+/.opencode/agents/*
+!/.opencode/agents/cycling-coach.md
+
+# Exclude local state and credentials even inside the allowed code directories.
+**/node_modules/
+**/.cloudflare/
+**/.wrangler/
+**/dist/
+**/.local/
+**/.cache/
+**/coverage/
+**/.env*
+**/.dev.vars*
+**/*.sqlite*
+**/*.db
+**/*.db-*
+**/*.log
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+
+# Ignore rules do not remove tracked files or sanitize existing commit history.
+# Review the staged diff and complete history before publishing.
