@@ -1,0 +1,12 @@
+CREATE TABLE IF NOT EXISTS context (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  body TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS records (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  request_id TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL CHECK(kind IN ('meal', 'readiness')),
+  payload TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
