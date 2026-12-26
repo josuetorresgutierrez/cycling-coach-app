@@ -124,3 +124,26 @@ The shared browser adapts the hosted `{ replayed, record }` acknowledgement to t
 same confirmed-record shape used by the local prototype before clearing a pending
 entry. The API envelope and the queue's nonempty record-ID check are unchanged.
 Malformed or missing confirmations retain the pending entry for safe retry.
+
+## Local-only real-record service preparation
+
+The prepared `/api/real/day`, `/api/real/meals` and `/api/real/readiness` routes
+are disabled unless `ENABLE_REAL_RECORDS` is exactly `true` and a separate
+`REAL_DB` binding is present. They reuse the existing authentication, origin,
+validation and transactional retry rules. There is no plan-write route.
+
+The committed configuration adds those bindings **only** in development and
+only when the explicit local opt-in `COACH_LOCAL_RECORDS=true` is set. Default
+development and all production builds omit them. No remote resource, real
+credential or real destination has been configured or provisioned.
+
+`real-records.sql` initializes only the separate local record store. Never apply
+it remotely under this preparation authorization. Local fixtures are fictional;
+the record namespace denotes intended use, not proof of actual activity.
+Real-namespace results have `synthetic: false`, source `athlete-records` and
+record origin `athlete-input`; they never include simulated sessions or guidance.
+The approved-plan copy and fictional endpoints remain separate and unchanged.
+
+Run `node --test tests/real-records.test.mjs` from `hosted-test` for isolated local
+service checks. The mobile real-record view and local OpenCode reader are separate
+follow-up slices; their preparation does not authorize deployment or live records.
