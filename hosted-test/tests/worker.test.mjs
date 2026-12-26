@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
+import { createQueue, recordAcknowledgement } from '../../mobile-prototype/public/queue.mjs';
 
 const origin = 'https://trial.example';
 const token = randomBytes(32).toString('hex');
@@ -141,6 +142,64 @@ test('S3: concurrent retries persist exactly once; conflicting content or kind i
   assert.equal(records.length, 1);
   assert.equal(records[0].payload.description, 'Comida ficticia');
   assert.equal(records[0].origin, 'mobile');
+});
+test('real-record prerequisite: actual hosted acknowledgements clear pending state and replay preserves one record per form', async () => {
+  const values = new Map();
+  const queue = createQueue({
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value)
+  });
+  for (const [path, payload] of [
+    ['/api/meals', meal()],
+    ['/api/readiness', { date: day(), sleepHours: 0 }]
+  ]) {
+    queue.enqueue(path, payload);
+    const pending = queue.pending()[0];
+    let saved;
+    await queue.flush(async item => {
+      const response = await call(item.path, { body: item.body });
+      assert.equal(response.status, 201);
+      const body = await response.json();
+      saved = body.record;
+      return recordAcknowledgement(body);
+    });
+    assert.deepEqual(queue.pending(), []);
+    const replay = await call(pending.path, { body: pending.body });
+    assert.equal(replay.status, 200);
+    assert.deepEqual(await replay.json(), { replayed: true, record: saved });
+  }
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM records').first()).n, 2);
+});
+test('real-record prerequisite: lost hosted responses retry through the adapted queue without duplicate writes', async () => {
+  const values = new Map();
+  const queue = createQueue({
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value)
+  });
+  for (const [path, payload] of [
+    ['/api/meals', meal()],
+    ['/api/readiness', { date: day(), sleepHours: 0 }]
+  ]) {
+    queue.enqueue(path, payload);
+    const before = [...values];
+    let saved;
+    await assert.rejects(queue.flush(async item => {
+      const response = await call(item.path, { body: item.body });
+      assert.equal(response.status, 201);
+      saved = (await response.json()).record;
+      throw new TypeError('Simulated lost acknowledgement');
+    }), /Simulated lost acknowledgement/);
+    assert.deepEqual([...values], before);
+    await queue.flush(async item => {
+      const response = await call(item.path, { body: item.body });
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.deepEqual(body, { replayed: true, record: saved });
+      return recordAcknowledgement(body);
+    });
+    assert.deepEqual(queue.pending(), []);
+  }
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM records').first()).n, 2);
 });
 test('S3: optional readiness fields stay absent and invalid submissions never persist', async () => {
   const saved = await call('/api/readiness', { body: { requestId: 'rest', date: day(), fatigue: 2 } });

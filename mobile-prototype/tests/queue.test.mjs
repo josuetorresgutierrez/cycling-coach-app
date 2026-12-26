@@ -1,12 +1,47 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createQueue } from '../public/queue.mjs';
+import { createQueue, recordAcknowledgement } from '../public/queue.mjs';
 
 function storage() {
   const values = new Map();
   return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
 }
 const payload = { date: '2026-12-25', time: '12:30', description: 'Comida ficticia' };
+
+test('real-record prerequisite: UI adaptation accepts local and hosted acknowledgements, never malformed confirmations', async () => {
+  for (const response of [{ id: 'local-record' }, { replayed: false, record: { id: 'hosted-record' } }]) {
+    const queue = createQueue(storage());
+    queue.enqueue('/api/meals', payload);
+    await queue.flush(async () => recordAcknowledgement(response));
+    assert.deepEqual(queue.pending(), []);
+  }
+  for (const response of [null, {}, { record: {} }, { record: { id: '' } }, { record: { id: 1 } },
+    { id: 'not-an-envelope-confirmation', record: null }, { error: 'Rejected' }]) {
+    const queue = createQueue(storage());
+    queue.enqueue('/api/meals', payload);
+    await assert.rejects(queue.flush(async () => recordAcknowledgement(response)), /confirmación/);
+    assert.equal(queue.pending().length, 1);
+  }
+});
+test('real-record prerequisite: rejected envelopes preserve exact queued bytes', async () => {
+  for (const path of ['/api/meals', '/api/readiness']) {
+    for (const record of [null, false, 0, '', {}, { id: '' }, { id: 0 }]) {
+      const values = new Map();
+      const queue = createQueue({
+        getItem: key => values.get(key) ?? null,
+        setItem: (key, value) => values.set(key, value)
+      });
+      queue.enqueue(path, path === '/api/meals' ? payload : { date: payload.date, sleepHours: 0 });
+      const before = [...values];
+      await assert.rejects(queue.flush(async () => recordAcknowledgement({
+        id: 'must-not-be-used', record
+      })), { message: 'Sin confirmación del servidor.' });
+      assert.deepEqual([...values], before);
+      await queue.flush(async () => recordAcknowledgement({ replayed: true, record: { id: 'saved' } }));
+      assert.deepEqual(queue.pending(), []);
+    }
+  }
+});
 
 test('S4: lost acknowledgement retains the same request ID through reload and retry', async () => {
   const local = storage();
