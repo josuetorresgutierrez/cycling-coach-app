@@ -1,5 +1,7 @@
 import { canaryDay, fail } from './domain.mjs';
 import { createStore } from './store.mjs';
+import { projectApprovedPlan } from './approved-plan.mjs';
+import { planHtml, planClient } from './plan-page.mjs';
 
 const assets = new Set(['/', '/index.html', '/app.mjs', '/queue.mjs', '/style.css', '/manifest.json', '/icon.svg', '/sw.js']);
 const headers = {
@@ -53,6 +55,11 @@ export default {
       const url = new URL(request.url);
       if (url.origin !== configured.origin) fail(403, 'Host no permitido.');
       if (request.headers.has('Origin') && request.headers.get('Origin') !== configured.origin) fail(403, 'Origen no permitido.');
+      if (request.method === 'GET' && ['/plan', '/plan-view.mjs'].includes(url.pathname)) {
+        return new Response(url.pathname === '/plan' ? planHtml : planClient, {
+          headers: { ...headers, 'Content-Type': url.pathname === '/plan' ? 'text/html; charset=utf-8' : 'text/javascript; charset=utf-8' }
+        });
+      }
       if (request.method === 'GET' && assets.has(url.pathname)) {
         const response = await env.ASSETS.fetch(request);
         const merged = new Headers(response.headers);
@@ -62,6 +69,14 @@ export default {
       if (!url.pathname.startsWith('/api/')) fail(404, 'Ruta no disponible.');
       if (typeof env.COACH_TOKEN !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(env.COACH_TOKEN)) fail(503, 'Prueba no configurada.');
       if (!await authorized(request, env.COACH_TOKEN)) fail(401, 'Acceso no autorizado.');
+      if (request.method === 'GET' && url.pathname === '/api/approved-plan') {
+        const row = await env.DB.prepare('SELECT body, copied_at FROM approved_plan_copy WHERE id=1').first();
+        if (!row) fail(503, 'No hay una copia del plan disponible.');
+        return json({
+          synthetic: false, source: 'local-approved-plan-copy', copiedAt: row.copied_at,
+          plan: projectApprovedPlan(JSON.parse(row.body))
+        });
+      }
       const store = createStore(env.DB);
       if (request.method === 'GET' && url.pathname === '/api/day') {
         return json(await store.day(url.searchParams.get('date') ?? canaryDay(new Date())));

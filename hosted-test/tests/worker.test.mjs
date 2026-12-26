@@ -12,7 +12,7 @@ const origin = 'https://trial.example';
 const token = randomBytes(32).toString('hex');
 let scratch, mf, db;
 const options = () => convertV4MiniflareOptions({
-  modules: ['worker.mjs', 'domain.mjs', 'store.mjs'].map(path => ({
+  modules: ['worker.mjs', 'domain.mjs', 'store.mjs', 'approved-plan.mjs', 'plan-page.mjs'].map(path => ({
     type: 'ESModule', path, contents: readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
   })),
   compatibilityDate: '2026-12-26',
@@ -39,9 +39,10 @@ before(async () => {
   db = await mf.getD1Database('DB');
   const schema = await readFile(new URL('../schema.sql', import.meta.url), 'utf8');
   await db.batch(schema.split(';').filter(sql => sql.trim()).map(sql => db.prepare(sql)));
+  await db.prepare(await readFile(new URL('../approved-plan.sql', import.meta.url), 'utf8')).run();
 });
 beforeEach(async () => {
-  await db.batch([db.prepare('DELETE FROM records'), db.prepare('DELETE FROM context')]);
+  await db.batch([db.prepare('DELETE FROM records'), db.prepare('DELETE FROM context'), db.prepare('DELETE FROM approved_plan_copy')]);
 });
 after(async () => {
   try { await mf?.dispose(); } finally { if (scratch) await rm(scratch, { recursive: true, force: true }); }
@@ -85,6 +86,48 @@ test('S3: day context preserves provenance, missing values and approved fictiona
   assert.deepEqual(missing.sessions, []);
   assert.ok(missing.missing.includes('approved-plan'));
   assert.equal((await call('/api/day?date=2026-02-30')).status, 400);
+});
+test('plan S3: separate plan read is guarded, uncached and absent without seeding or a write API', async () => {
+  assert.equal((await call('/api/approved-plan', { headers: { Authorization: '' } })).status, 401);
+  assert.equal((await call('/api/approved-plan', { headers: { Origin: 'https://other.example' } })).status, 403);
+  const response = await call('/api/approved-plan');
+  assert.equal(response.status, 503);
+  assert.match(response.headers.get('cache-control'), /no-store/);
+  assert.deepEqual(await response.json(), { error: 'No hay una copia del plan disponible.' });
+  assert.equal((await call('/api/approved-plan', { body: {} })).status, 404);
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM context').first()).n, 0);
+});
+test('plan S1-S3: authenticated copy stays separate from fictional records and survives restart', async () => {
+  const body = {
+    version: 1, status: 'partially_approved', week_start: '2026-12-21', timezone: 'Atlantic/Canary',
+    approved_at: '2026-12-21', approval_scope: 'Fictional test approval.',
+    sessions: [], history: [{ private: 'do not expose' }]
+  };
+  await call('/api/meals', { body: meal('plan-separation') });
+  const before = await (await call('/api/day')).json();
+  const copied = '2026-12-26T00:00:00Z';
+  await db.prepare('INSERT INTO approved_plan_copy (id, body, copied_at) VALUES (1, ?, ?)').bind(JSON.stringify(body), copied).run();
+  await mf.dispose(); mf = new Miniflare(options()); db = await mf.getD1Database('DB');
+  const response = await call('/api/approved-plan');
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('cache-control'), /no-store/);
+  const copy = await response.json();
+  assert.equal(copy.synthetic, false);
+  assert.equal(copy.source, 'local-approved-plan-copy');
+  assert.equal(copy.copiedAt, copied);
+  assert.equal('history' in copy.plan, false);
+  const after = await (await call('/api/day')).json();
+  assert.deepEqual({ ...after, fetchedAt: null }, { ...before, fetchedAt: null });
+  const page = await call('/plan', { headers: { Authorization: '' } });
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /registros ficticios/);
+  assert.equal(html.includes(body.approval_scope), false);
+  const script = await call('/plan-view.mjs', { headers: { Authorization: '' } });
+  assert.equal(script.status, 200);
+  assert.match(script.headers.get('content-type'), /javascript/);
+  assert.equal((await call('/api/approved-plan', { body: {} })).status, 404);
+  assert.equal((await db.prepare('SELECT body FROM approved_plan_copy').first()).body, JSON.stringify(body));
 });
 test('S3: concurrent retries persist exactly once; conflicting content or kind is rejected', async () => {
   const responses = await Promise.all(Array.from({ length: 10 }, () => call('/api/meals', { body: meal() })));

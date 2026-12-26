@@ -96,3 +96,24 @@ The original loopback-only CLI remains unchanged.
 
 Offline checks: `node --test hosted-test/tests/reader.test.mjs` from the workspace
 root. `node hosted-test/read-day.mjs --help` makes no request and needs no key.
+
+## Separate approved-plan copy
+
+`/plan` is a separate, read-only view, using the same private trial key entered
+for each consultation. It retrieves `GET /api/approved-plan` after authentication.
+The public shell contains no athlete content; neither the key nor the response is
+saved to browser storage. Clear the view when finished. Do not share the key.
+
+Only explicitly authorized, approved entries and existing strength guidance are
+projected from the local plan. Partial approval, dates and optionality are retained;
+missing cycling, nutrition, recovery, start times and intensity are not invented.
+The copied week is not a prescription for today or an automatic synchronization.
+Local originals remain authoritative. Do not commit the projected athlete content.
+
+`approved-plan.sql` creates only the separate `approved_plan_copy` table. Apply it
+only to the authorized trial database, then insert the whitelisted projection and
+its preparation timestamp using bound parameters. It does not replace `context`
+or `records`, and there is no public plan-write API. `/api/day`, the coaching reader
+and `/` remain the fictional simulator. Use `/plan` for the real approved portions.
+Do not blindly deploy the guarded local config; preserve the live trial origin,
+database binding, asset binding and existing secret through the authorized session.
