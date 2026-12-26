@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#153a32">
+  <title>Mi día · Cycling Coach</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <script type="module" src="/app.mjs"></script>
+</head>
+<body>
+  <main>
+    <header><p>CYCLING COACH · PROTOTIPO LOCAL</p><h1>Mi día</h1></header>
+    <p class="warning">Solo datos ficticios. No es un plan deportivo ni nutricional personalizado. No introduzcas datos reales.</p>
+    <form id="login">
+      <label for="token">Clave temporal del simulador local</label>
+      <input id="token" type="password" autocomplete="off" required minlength="32">
+      <button>Conectar</button>
+      <p>La clave solo se mantiene en memoria; no se guarda en el navegador.</p>
+    </form>
+    <p id="status" role="status" aria-live="polite">Conecta para consultar el día.</p>
+    <section id="workspace" hidden>
+      <div class="toolbar">
+        <label for="date">Fecha en Canarias</label><input id="date" type="date" required>
+        <button id="refresh" type="button">Actualizar</button>
+        <button id="logout" type="button">Desconectar</button>
+      </div>
+      <p id="freshness"></p>
+      <section><h2>Entrenamiento aprobado</h2><ul id="sessions"></ul></section>
+      <section><h2>Alimentación y recuperación preparadas</h2><div id="guidance"></div></section>
+      <section><h2>Datos que faltan</h2><p id="missing"></p></section>
+      <section>
+        <h2>Registrar comida consumida</h2>
+        <form id="meal">
+          <label for="meal-time">Hora local de Canarias</label><input id="meal-time" name="time" type="time" required>
+          <label for="description">Qué comiste (ejemplo ficticio)</label><textarea id="description" name="description" maxlength="1000" required></textarea>
+          <label for="quantity">Cantidad y unidad (opcional, por ejemplo 200 g)</label><input id="quantity" name="quantity" maxlength="100">
+          <button>Enviar comida</button>
+        </form>
+      </section>
+      <section>
+        <h2>Registrar descanso</h2>
+        <form id="readiness">
+          <label for="sleep">Horas de sueño (opcional)</label><input id="sleep" name="sleepHours" type="number" min="0" max="24" step="0.1">
+          <label for="fatigue">Fatiga (opcional)</label>
+          <select id="fatigue" name="fatigue"><option value="">Sin dato</option><option value="1">1 · Nada de fatiga</option><option value="2">2 · Poca</option><option value="3">3 · Moderada</option><option value="4">4 · Alta</option><option value="5">5 · Máxima fatiga</option></select>
+          <label for="note">Sensaciones (opcional)</label><textarea id="note" name="note" maxlength="1000"></textarea>
+          <p>Completa al menos un campo. Un dato ausente no equivale a descanso.</p>
+          <button>Enviar descanso</button>
+        </form>
+      </section>
+      <section><h2>Envíos pendientes de confirmación</h2><ul id="pending"></ul><button id="retry" type="button">Reintentar pendientes</button><p>Los pendientes ficticios se conservan en esta pestaña, incluso al recargarla. No son registros confirmados. No cierres la pestaña con envíos pendientes.</p></section>
+      <section><h2>Lo registrado · no es lo recomendado</h2><ul id="records"></ul></section>
+    </section>
+  </main>
+</body>
+</html>

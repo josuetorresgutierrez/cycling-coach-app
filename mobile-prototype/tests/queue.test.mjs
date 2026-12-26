@@ -1,0 +1,78 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createQueue } from '../public/queue.mjs';
+
+function storage() {
+  const values = new Map();
+  return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+}
+const payload = { date: '2026-12-25', time: '12:30', description: 'Comida ficticia' };
+
+test('S4: lost acknowledgement retains the same request ID through reload and retry', async () => {
+  const local = storage();
+  const first = createQueue(local);
+  first.enqueue('/api/meals', payload);
+  const id = first.pending()[0].body.requestId;
+  let serverWrites = 0;
+  const ids = new Set();
+  const lostAck = async item => {
+    if (!ids.has(item.body.requestId)) { ids.add(item.body.requestId); serverWrites++; }
+    throw new Error('Connection interrupted after save');
+  };
+  await assert.rejects(first.flush(lostAck));
+  assert.equal(first.pending().length, 1);
+  const reloaded = createQueue(local);
+  assert.equal(reloaded.pending()[0].body.requestId, id);
+  assert.throws(() => reloaded.enqueue('/api/meals', payload), /pendiente/i);
+  await reloaded.flush(async item => {
+    if (!ids.has(item.body.requestId)) { ids.add(item.body.requestId); serverWrites++; }
+    return { id: 'acknowledged-record' };
+  });
+  assert.equal(serverWrites, 1);
+  assert.equal(reloaded.pending().length, 0);
+  assert.equal(createQueue(local).pending().length, 0);
+});
+
+test('S4: concurrent flush triggers never submit one queued record twice', async () => {
+  const queue = createQueue(storage());
+  queue.enqueue('/api/meals', payload);
+  let sends = 0;
+  const send = async () => { sends++; return { id: 'acknowledged-record' }; };
+  await Promise.all([queue.flush(send), queue.flush(send)]);
+  assert.equal(sends, 1);
+});
+
+test('S4: storage failure or malformed acknowledgement cannot claim a save', async () => {
+  const broken = { getItem: () => null, setItem() { throw new Error('Storage unavailable'); } };
+  const queue = createQueue(broken);
+  assert.throws(() => queue.enqueue('/api/meals', payload), /Storage unavailable/);
+  assert.equal(queue.pending().length, 0);
+  const healthy = createQueue(storage());
+  healthy.enqueue('/api/meals', payload);
+  await assert.rejects(healthy.flush(async () => ({})), /confirmación/i);
+  assert.equal(healthy.pending().length, 1);
+});
+
+test('S4: reconnect cannot erase an unsent record on old acknowledgement', async () => {
+  const local = storage();
+  const first = createQueue(local);
+  first.enqueue('/api/meals', {
+    date: '2026-12-25', time: '10:00', description: 'Ficticio'
+  });
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const oldFlush = first.flush(async () => {
+    await gate;
+    return { id: 'confirmed-meal' };
+  });
+  const reconnected = createQueue(local);
+  reconnected.enqueue('/api/readiness', { date: '2026-12-25', sleepHours: 0 });
+  const readiness = reconnected.pending().find(item => item.path === '/api/readiness');
+  await assert.rejects(reconnected.flush(async () => {
+    throw new TypeError('Network interrupted');
+  }));
+  release();
+  await oldFlush;
+  const restored = createQueue(local).pending();
+  assert.deepEqual(restored.find(item => item.body.requestId === readiness.body.requestId), readiness);
+});
