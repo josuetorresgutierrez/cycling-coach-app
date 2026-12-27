@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
+import { readLocalRecords } from '../read-local-records.mjs';
 import { setupRealClient } from './real-client-harness.mjs';
 
 const origin = 'http://127.0.0.1:8789';
@@ -185,6 +186,24 @@ test('real client: public page and aliases are guarded, uncached and never seed 
   assert.equal((await realDb.prepare('SELECT count(*) AS n FROM real_records').first()).n, 0);
   assert.equal((await db.prepare('SELECT count(*) AS n FROM records').first()).n, 0);
   assert.equal((await db.prepare('SELECT count(*) AS n FROM context').first()).n, 0);
+});
+test('local reader: actual local Worker records validate without importing or changing either store', async () => {
+  await call('/api/meals', { body: meal('fictional-reader-existing') });
+  await call('/api/real/meals', { body: meal('reader-meal') });
+  await call('/api/real/readiness', { body: { requestId: 'reader-rest', date: day, sleepHours: 0 } });
+  const before = (await realDb.prepare('SELECT * FROM real_records ORDER BY seq').all()).results;
+  const fictionalBefore = (await db.prepare('SELECT * FROM records ORDER BY seq').all()).results;
+  const contextBefore = (await db.prepare('SELECT * FROM context ORDER BY id').all()).results;
+  const result = await readLocalRecords({
+    date: day, token, fetchImpl: (url, options) => mf.dispatchFetch(url.href, options)
+  });
+  assert.equal(result.preparationOnly, true);
+  assert.equal(result.readOnly, true); assert.equal(result.imported, false);
+  assert.equal(result.snapshot.records.length, 2);
+  assert.equal(result.snapshot.records[1].payload.sleepHours, 0);
+  assert.deepEqual((await realDb.prepare('SELECT * FROM real_records ORDER BY seq').all()).results, before);
+  assert.deepEqual((await db.prepare('SELECT * FROM records ORDER BY seq').all()).results, fictionalBefore);
+  assert.deepEqual((await db.prepare('SELECT * FROM context ORDER BY id').all()).results, contextBefore);
 });
 test('real client S2/S4: lost acknowledgements retain exact queued bytes and retry once per form', async () => {
   const sent = [], acknowledgements = [];

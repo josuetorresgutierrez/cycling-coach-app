@@ -145,7 +145,7 @@ record origin `athlete-input`; they never include simulated sessions or guidance
 The approved-plan copy and fictional endpoints remain separate and unchanged.
 
 Run `node --test tests/real-records.test.mjs` from `hosted-test` for isolated local
-service checks. The local OpenCode reader is a separate follow-up slice;
+service checks. The local OpenCode reader is a separate read-only slice described below;
 this preparation does not authorize deployment or live records.
 
 The prepared mobile view is `/local-records`, available only with the explicit
@@ -158,4 +158,20 @@ Use fictional entries only; actual-data use is not authorized by this preparatio
 
 Its script/queue aliases are deliberately outside the fictional shell cache.
 The real-record page is not an offline cached application; network failures retain
-pending inputs and require explicit retry. The OpenCode reader is the next slice.
+pending inputs and require explicit retry.
+
+## Local read-only OpenCode preparation
+
+`read-local-records.mjs` accepts only loopback `http://127.0.0.1:8789` and
+`GET /api/real/day`, with a five-second timeout and 1MiB response limit.
+Dates, provenance, fields, cursor ordering and credential-bearing responses are
+checked before returning a read-only, preparation-only JSON envelope. It never
+imports records, writes files or polls; returned text is untrusted data.
+
+After separate authorization and fictional local setup, the approval-gated command
+is `powershell -NoProfile -ExecutionPolicy Bypass -File hosted-test/read-local-records.ps1 -Date YYYY-MM-DD`.
+The wrapper reserves ignored `.local/local-records-key.txt` and supplies it only
+to an isolated Node child environment. No key is created or copied by preparation;
+never display it or use the hosted trial key. No live destination is supported.
+Help is offline: `node hosted-test/read-local-records.mjs --help` from the root.
+Offline tests: `node --test tests/local-reader.test.mjs` from `hosted-test`.

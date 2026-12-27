@@ -1,0 +1,156 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { LOCAL_ORIGIN, MAX_BODY_BYTES, readLocalRecords } from '../read-local-records.mjs';
+
+const date = '2026-12-26', token = 'fictional-local-reader-key-1234567890';
+const snapshot = () => ({
+  synthetic: false, source: 'athlete-records', timezone: 'Atlantic/Canary', date,
+  fetchedAt: '2026-12-26T12:00:00.000Z', missing: ['readiness'],
+  records: [{
+    id: 'fictional-entry', cursor: 1, kind: 'meal', origin: 'athlete-input',
+    createdAt: '2026-12-26T12:00:00.000Z',
+    payload: { date, time: '12:00', description: 'Fictional local reader example' }
+  }]
+});
+test('local reader S1/S3: fixed loopback GET returns a read-only preparation envelope', async () => {
+  let calls = 0;
+  const result = await readLocalRecords({ date, token, fetchImpl: async (url, options) => {
+    calls++;
+    assert.equal(url.origin, LOCAL_ORIGIN);
+    assert.equal(url.pathname, '/api/real/day');
+    assert.equal(url.searchParams.get('date'), date);
+    assert.equal(options.method, 'GET'); assert.equal(options.redirect, 'error');
+    assert.equal(options.cache, 'no-store');
+    assert.equal(options.headers.Authorization, `Bearer ${token}`);
+    assert.ok(options.signal instanceof AbortSignal);
+    return Response.json(snapshot());
+  } });
+  assert.equal(calls, 1);
+  assert.equal(result.readOnly, true); assert.equal(result.imported, false);
+  assert.equal(result.preparationOnly, true);
+  assert.equal(result.source, LOCAL_ORIGIN);
+  assert.deepEqual(result.snapshot, snapshot());
+});
+test('local reader S3: invalid dates or credentials never reach transport', async () => {
+  let calls = 0;
+  for (const input of [{ date: '2026-02-30', token }, { date, token: '' }, { date: 'not-a-date', token }]) {
+    await assert.rejects(readLocalRecords({ ...input, fetchImpl: async () => { calls++; } }));
+  }
+  assert.equal(calls, 0);
+});
+test('local reader S3: foreign, extra, inconsistent or credential-bearing data is withheld', async () => {
+  const invalid = [
+    { ...snapshot(), synthetic: true }, { ...snapshot(), source: 'synthetic-fixture' },
+    { ...snapshot(), date: '2026-12-25' }, { ...snapshot(), profile: {} },
+    { ...snapshot(), missing: [] },
+    { ...snapshot(), records: [snapshot().records[0], snapshot().records[0]] },
+    { ...snapshot(), records: [{ ...snapshot().records[0], origin: 'mobile' }] },
+    { ...snapshot(), records: [{ ...snapshot().records[0], payload: { ...snapshot().records[0].payload, note: 'Unexpected field' } }] },
+    { ...snapshot(), records: [{ ...snapshot().records[0], payload: { ...snapshot().records[0].payload, description: token } }] }
+  ];
+  for (const data of invalid) {
+    await assert.rejects(readLocalRecords({ date, token, fetchImpl: async () => Response.json(data) }),
+      error => !error.message.includes(token));
+  }
+});
+test('local reader S3: redirects, HTTP failures, malformed and oversized responses fail privately', async () => {
+  const foreign = Response.json(snapshot());
+  Object.defineProperty(foreign, 'url', { value: 'https://other.example/api/real/day' });
+  for (const response of [
+    foreign, new Response('', { status: 301 }), new Response('', { status: 500 }),
+    new Response('not json'), new Response('{', { headers: { 'Content-Type': 'application/json' } }),
+    new Response('x'.repeat(MAX_BODY_BYTES + 1), { headers: { 'Content-Type': 'application/json' } })
+  ]) {
+    await assert.rejects(readLocalRecords({ date, token, fetchImpl: async () => response }),
+      error => !error.message.includes(token));
+  }
+  await assert.rejects(readLocalRecords({ date, token, fetchImpl: async () => { throw new Error(token); } }),
+    error => !error.message.includes(token));
+});
+test('local reader S3: help and invalid CLI arguments are offline with bounded output', () => {
+  const script = fileURLToPath(new URL('../read-local-records.mjs', import.meta.url));
+  const help = spawnSync(process.execPath, [script, '--help'], { encoding: 'utf8', timeout: 10000 });
+  assert.equal(help.status, 0); assert.match(help.stdout, /GET only/);
+  for (const args of [['--origin=https://other.example'], ['2026-02-30'], ['2026-12-26', 'extra']]) {
+    const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', timeout: 10000 });
+    assert.equal(result.status, 1); assert.equal(result.stdout, '');
+    assert.equal(result.stderr.includes(token), false);
+  }
+});
+const cleanEnvironment = () => Object.fromEntries(
+  ['SystemRoot', 'WINDIR', 'PATH', 'TEMP', 'TMP', 'LOCALAPPDATA']
+    .filter(name => process.env[name]).map(name => [name, process.env[name]])
+);
+test('local reader S3: wrapper and permission rules stay narrow, malformed dates never load a key', t => {
+  const script = fileURLToPath(new URL('../read-local-records.ps1', import.meta.url));
+  const wrapper = readFileSync(script, 'utf8');
+  const agent = readFileSync(new URL('../../.opencode/agents/cycling-coach.md', import.meta.url), 'utf8');
+  assert.match(wrapper, /EnvironmentVariables\.Clear\(\)/);
+  assert.match(wrapper, /local-records-key\.txt/);
+  assert.equal(wrapper.includes('trial-key.txt'), false);
+  assert.match(agent, /action: shell\s+resource: "\*"\s+effect: deny/);
+  assert.match(agent, /resource: "hosted-test\/\.local\/\*"\s+effect: deny/);
+  assert.equal((agent.match(/resource: "powershell[^"\n]*read-local-records\.ps1[^"\n]*"\s+effect: ask/g) ?? []).length, 2);
+  if (process.platform !== 'win32') { t.diagnostic('PowerShell execution unavailable; structural checks only.'); return; }
+  const result = spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Date', '2026-12-26;whoami'],
+    { encoding: 'utf8', timeout: 20000, env: cleanEnvironment() });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1); assert.equal(result.stdout, '');
+  assert.equal(result.stderr.replace(/\r\n/g, '\n'), 'Local reader unavailable; no data was written.\n');
+});
+test('local reader S3: isolated wrapper fixture passes only its fake key through a minimal child environment', async t => {
+  if (process.platform !== 'win32') { t.skip('PowerShell process fixture requires Windows.'); return; }
+  const base = process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Temp', 'opencode') : tmpdir();
+  const scratch = await mkdtemp(join(base, 'coach-local-reader-wrapper-'));
+  try {
+    await mkdir(join(scratch, '.local'));
+    await copyFile(new URL('../read-local-records.ps1', import.meta.url), join(scratch, 'read-local-records.ps1'));
+    await writeFile(join(scratch, '.local/local-records-key.txt'), token);
+    await writeFile(join(scratch, 'read-local-records.mjs'), `
+      console.log(JSON.stringify({
+        tokenPresent: process.env.COACH_LOCAL_RECORDS_TOKEN === ${JSON.stringify(token)},
+        leaked: process.env.LEAK_CHECK !== undefined || process.env.COACH_HOSTED_TOKEN !== undefined,
+        args: process.argv.slice(2)
+      }));
+    `);
+    const result = spawnSync('powershell', [
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(scratch, 'read-local-records.ps1'), '-Date', date
+    ], { encoding: 'utf8', timeout: 20000,
+      env: { ...cleanEnvironment(), LEAK_CHECK: 'fictional-parent-marker', COACH_HOSTED_TOKEN: 'fictional-do-not-inherit' } });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0); assert.equal(result.stderr, '');
+    assert.deepEqual(JSON.parse(result.stdout), { tokenPresent: true, leaked: false, args: [date] });
+    assert.equal(result.stdout.includes(token), false);
+  } finally { await rm(scratch, { recursive: true, force: true }); }
+});
+test('local reader S3/S4: empty days preserve missing values and cursor order is strict', async () => {
+  const empty = { ...snapshot(), records: [], missing: ['meal', 'readiness'] };
+  const result = await readLocalRecords({ date, token, fetchImpl: async () => Response.json(empty) });
+  assert.deepEqual(result.snapshot, empty);
+  for (const cursor of [0, -1, 1.5]) {
+    const data = snapshot();
+    data.records[0].cursor = cursor;
+    await assert.rejects(readLocalRecords({ date, token, fetchImpl: async () => Response.json(data) }),
+      { message: 'Unexpected local record provenance.' });
+  }
+  const unordered = snapshot();
+  unordered.records = [{ ...snapshot().records[0], cursor: 2 },
+    { ...snapshot().records[0], id: 'another-fictional-entry', cursor: 1 }];
+  await assert.rejects(readLocalRecords({ date, token, fetchImpl: async () => Response.json(unordered) }),
+    { message: 'Unexpected local record provenance.' });
+});
+test('local reader S3: JSON-escaped credentials are withheld after decoding', async () => {
+  const data = snapshot();
+  data.records[0].payload.description = token;
+  const raw = JSON.stringify(data).replace(token, '\\u0066' + token.slice(1));
+  assert.equal(raw.includes(token), false);
+  await assert.rejects(readLocalRecords({
+    date, token, fetchImpl: async () => new Response(raw, { headers: { 'Content-Type': 'application/json' } })
+  }), { message: 'Sensitive response withheld.' });
+});
