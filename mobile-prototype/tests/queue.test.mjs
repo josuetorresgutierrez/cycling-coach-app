@@ -42,6 +42,34 @@ test('real-record prerequisite: rejected envelopes preserve exact queued bytes',
     }
   }
 });
+test('real client: queues isolate pending records and accept only fixed namespace paths', async () => {
+  const local = storage();
+  const fictional = createQueue(local);
+  const real = createQueue(local, 'real');
+  fictional.enqueue('/api/meals', payload);
+  real.enqueue('/api/real/meals', payload);
+  const before = fictional.pending();
+  assert.throws(() => fictional.enqueue('/api/real/readiness', {}), /Operación/);
+  assert.throws(() => real.enqueue('/api/readiness', {}), /Operación/);
+  assert.throws(() => createQueue(local, 'arbitrary'), /Contexto/);
+  await real.flush(async item => {
+    assert.equal(item.path, '/api/real/meals');
+    return { id: 'fictional-real-namespace-ack' };
+  });
+  assert.deepEqual(real.pending(), []);
+  assert.deepEqual(fictional.pending(), before);
+  assert.deepEqual(createQueue(local).pending(), before);
+});
+test('real client: foreign pending paths fail closed without changing either queue', () => {
+  const values = new Map([
+    ['coach-real-local-pending-v1', JSON.stringify([{ path: '/api/meals', body: { requestId: 'foreign' } }])]
+  ]);
+  const local = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+  const before = [...values];
+  assert.throws(() => createQueue(local, 'real'), /Cola local/);
+  assert.deepEqual([...values], before);
+  assert.deepEqual(createQueue(local).pending(), []);
+});
 
 test('S4: lost acknowledgement retains the same request ID through reload and retry', async () => {
   const local = storage();

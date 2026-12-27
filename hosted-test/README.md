@@ -145,5 +145,17 @@ record origin `athlete-input`; they never include simulated sessions or guidance
 The approved-plan copy and fictional endpoints remain separate and unchanged.
 
 Run `node --test tests/real-records.test.mjs` from `hosted-test` for isolated local
-service checks. The mobile real-record view and local OpenCode reader are separate
-follow-up slices; their preparation does not authorize deployment or live records.
+service checks. The local OpenCode reader is a separate follow-up slice;
+this preparation does not authorize deployment or live records.
+
+The prepared mobile view is `/local-records`, available only with the explicit
+local opt-in and initialized local database above. It uses a separate pending
+queue and the same retry engine; the fictional simulator's pending entries are
+never sent by this view. Pending test inputs remain in plaintext session storage
+within this tab across reloads, not after tab closure. Credentials stay in memory.
+Closing the view clears displayed records and credentials, not pending inputs.
+Use fictional entries only; actual-data use is not authorized by this preparation.
+
+Its script/queue aliases are deliberately outside the fictional shell cache.
+The real-record page is not an offline cached application; network failures retain
+pending inputs and require explicit retry. The OpenCode reader is the next slice.

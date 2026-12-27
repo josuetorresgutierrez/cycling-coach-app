@@ -7,12 +7,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
+import { setupRealClient } from './real-client-harness.mjs';
 
 const origin = 'http://127.0.0.1:8789';
 const token = randomBytes(32).toString('hex');
 let scratch, mf, db, realDb;
 const options = ({ flag = 'true', binding = true } = {}) => convertV4MiniflareOptions({
-  modules: ['worker.mjs', 'domain.mjs', 'store.mjs', 'approved-plan.mjs', 'plan-page.mjs'].map(path => ({
+  modules: ['worker.mjs', 'domain.mjs', 'store.mjs', 'approved-plan.mjs', 'plan-page.mjs', 'real-page.mjs'].map(path => ({
     type: 'ESModule', path, contents: readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
   })),
   compatibilityDate: '2026-12-26',
@@ -160,4 +161,75 @@ test('real S1/S2/S4: disabled writes preserve existing namespaces before JSON pa
     assert.deepEqual(await response.json(), { error: 'Ruta no disponible.' });
     assert.equal(await snapshot(), before);
   }
+});
+test('real client: public page and aliases are guarded, uncached and never seed records', async () => {
+  const paths = ['/local-records', '/real-app.mjs', '/real-queue.mjs'];
+  await configure({ flag: null });
+  for (const path of paths) assert.equal((await call(path)).status, 404);
+  await configure({ binding: false });
+  for (const path of paths) assert.equal((await call(path)).status, 503);
+  await configure();
+  for (const path of paths) {
+    const response = await call(path, { headers: { Authorization: '' } });
+    assert.equal(response.status, 200, path);
+    assert.match(response.headers.get('cache-control'), /no-store/);
+    const text = await response.text();
+    assert.ok(text.length > 0);
+    assert.equal((await call(path, { headers: { Origin: 'https://other.example' } })).status, 403);
+    if (path === '/local-records') {
+      assert.match(text, /src="\/real-app.mjs"/);
+      assert.equal(text.includes('id="sessions"'), false);
+    }
+    if (path === '/real-app.mjs') assert.match(text, /from '\/real-queue.mjs'/);
+  }
+  assert.equal((await realDb.prepare('SELECT count(*) AS n FROM real_records').first()).n, 0);
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM records').first()).n, 0);
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM context').first()).n, 0);
+});
+test('real client S2/S4: lost acknowledgements retain exact queued bytes and retry once per form', async () => {
+  const sent = [], acknowledgements = [];
+  let loseResponse = false;
+  const app = setupRealClient(async (path, options) => {
+    const response = await mf.dispatchFetch(origin + path, options);
+    if (options.method === 'POST') {
+      sent.push({ path, body: options.body, status: response.status });
+      acknowledgements.push(await response.clone().json());
+      if (loseResponse) { loseResponse = false; throw new Error('Fictional lost response after durable write'); }
+    }
+    return response;
+  });
+  app.get('token').value = token;
+  await app.submit('login');
+  assert.equal(app.get('workspace').hidden, false);
+  app.get('date').value = day;
+  const key = 'coach-real-local-pending-v1';
+  const fictionalBytes = JSON.stringify([{ path: '/api/meals', body: { ...meal('fictional-pending') } }]);
+  app.values.set('coach-synthetic-pending-v1', fictionalBytes);
+  for (const [id, fields] of [
+    ['meal', { time: '12:00', description: 'Fictional lost-response meal' }],
+    ['readiness', { sleepHours: '0' }]
+  ]) {
+    app.get(id).fields = fields; loseResponse = true;
+    await app.submit(id);
+    const pendingBytes = app.values.get(key);
+    const pending = JSON.parse(pendingBytes);
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].path, `/api/real/${id === 'meal' ? 'meals' : 'readiness'}`);
+    assert.equal(JSON.stringify(pending[0].body), sent.at(-1).body);
+    assert.match(app.get('status').textContent, /No hay confirmación/);
+    const stored = (await realDb.prepare('SELECT * FROM real_records ORDER BY seq').all()).results;
+    assert.equal(stored.length, id === 'meal' ? 1 : 2);
+    await app.get('retry').events.click();
+    assert.deepEqual(sent.at(-1), { ...sent.at(-2), status: 200 });
+    assert.equal(acknowledgements.at(-1).replayed, true);
+    assert.equal(acknowledgements.at(-1).record.id, acknowledgements.at(-2).record.id);
+    assert.equal(app.values.get(key), '[]');
+    assert.equal(app.values.get('coach-synthetic-pending-v1'), fictionalBytes);
+    assert.deepEqual((await realDb.prepare('SELECT * FROM real_records ORDER BY seq').all()).results, stored);
+  }
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM records').first()).n, 0);
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM context').first()).n, 0);
+  app.get('logout').events.click();
+  assert.equal(app.get('workspace').hidden, true);
+  assert.equal(JSON.stringify([...app.values]).includes(token), false);
 });
