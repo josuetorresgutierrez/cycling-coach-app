@@ -116,7 +116,8 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
   const stages = ['script-entered', 'before-read', 'after-read', 'before-encrypt',
     'after-encrypt', 'before-open', 'before-write', 'fixture-entered', 'mock-entered',
     'before-command-lookup', 'command-resolved', 'secure-value-created',
-    'before-module-import', 'module-imported', 'before-setup-invoke', 'setup-returned'];
+    'before-module-import', 'module-imported', 'before-management-import', 'management-imported',
+    'before-setup-invoke', 'setup-returned'];
   // These statements use no cmdlets, so logging does not itself require command discovery.
   const traceStatement = (file, name) => `[System.IO.File]::AppendAllText([System.IO.Path]::Combine($PSScriptRoot, '${file}'), ('${name}|' + [System.Diagnostics.Stopwatch]::GetTimestamp() + '|' + [System.Diagnostics.Stopwatch]::Frequency + [Environment]::NewLine))`;
   const readStageTrace = async (file, allowed) => {
@@ -194,6 +195,9 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
     # Load only the built-in module from this child process's installation, not discovery paths.
     Import-Module -Name ($PSHOME + '\\Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
     ${stage('module-imported')}
+    ${stage('before-management-import')}
+    Import-Module -Name ($PSHOME + '\\Modules\\Microsoft.PowerShell.Management\\Microsoft.PowerShell.Management.psd1') -ErrorAction Stop
+    ${stage('management-imported')}
     function global:Read-Host {
       param($Prompt, [switch]$AsSecureString)
       ${stage('mock-entered')}
@@ -270,7 +274,8 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
     t.diagnostic(`Fictional setup timeline: ${JSON.stringify(timeline)}`);
     if (setup) {
       assert.deepEqual(reached, ['fixture-entered', 'before-module-import', 'module-imported',
-        'before-setup-invoke', 'script-entered', 'before-read',
+        'before-management-import', 'management-imported', 'before-setup-invoke',
+        'script-entered', 'before-read',
         'mock-entered', 'before-command-lookup', 'command-resolved', 'secure-value-created',
         'after-read', 'before-encrypt', 'after-encrypt', 'before-open', 'before-write',
         'setup-returned']);
