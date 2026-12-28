@@ -2,6 +2,11 @@
 # Root notes, athlete data, books, local configuration and task logs stay private.
 /*
 !/.gitignore
+!/.github/
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/ci.yml
 !/mobile-prototype/
 !/hosted-test/
 !/.opencode/
