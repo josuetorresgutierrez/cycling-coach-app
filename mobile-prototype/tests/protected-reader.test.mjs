@@ -200,28 +200,36 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
         'mock-entered', 'before-command-lookup', 'command-resolved', 'secure-value-created',
         'after-read', 'before-encrypt', 'after-encrypt', 'before-open', 'before-write']);
     } else {
-      // Separate child processes, same isolated environment and timeout. Never replace the setup failure.
+      // Separate children; only the comparison probe receives the fixed Windows-context allowlist.
       const start = "[Console]::Out.WriteLine('probe-started')";
+      const conversion = `${start}
+        [Console]::Out.WriteLine('before-conversion')
+        $value = ConvertTo-SecureString '${token}' -AsPlainText -Force
+        if ($null -eq $value) { exit 1 }
+        [Console]::Out.WriteLine('conversion-completed')
+        $value.Dispose()`;
+      const windowsContext = Object.fromEntries(
+        ['USERPROFILE', 'APPDATA', 'ProgramData', 'PSModulePath', 'HOMEDRIVE', 'HOMEPATH']
+          .filter(name => process.env[name]).map(name => [name, process.env[name]])
+      );
       const probes = [
         ['startup', start],
         ['trace', `${start}
           [System.IO.File]::AppendAllText(($PSScriptRoot + '\\probe-trace.log'), 'trace-written')
           [Console]::Out.WriteLine('probe-completed')`],
-        ['conversion', `${start}
-          [Console]::Out.WriteLine('before-conversion')
-          $value = ConvertTo-SecureString '${token}' -AsPlainText -Force
-          if ($null -eq $value) { exit 1 }
-          [Console]::Out.WriteLine('conversion-completed')
-          $value.Dispose()`]
+        ['conversion', conversion],
+        ['conversion-windows-context', conversion, true]
       ];
       const markers = ['probe-started', 'probe-completed', 'before-conversion', 'conversion-completed'];
-      for (const [name, script] of probes) {
+      for (const [name, script, includeWindowsContext = false] of probes) {
+        const environment = includeWindowsContext
+          ? { ...cleanEnvironment(), ...windowsContext } : cleanEnvironment();
         const started = Date.now();
         let ok = false;
         let result;
         try {
           await writeFile(join(scratch, `probe-${name}.ps1`), `$ErrorActionPreference = 'Stop'\n${script}`);
-          result = await run(`probe-${name}.ps1`);
+          result = await run(`probe-${name}.ps1`, [], environment);
           ok = true;
         } catch (error) {
           result = error;
@@ -238,7 +246,8 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
           signal: result.signal === 'SIGTERM' ? 'SIGTERM' : null,
           markers: output.split(/\r?\n/).filter(value => markers.includes(value)).slice(0, 4),
           stderrPresent: typeof result.stderr === 'string' && result.stderr.length > 0,
-          traceWritten
+          traceWritten,
+          additionalEnvCount: includeWindowsContext ? Object.keys(windowsContext).length : 0
         })}`);
       }
     }
