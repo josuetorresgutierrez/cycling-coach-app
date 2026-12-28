@@ -13,6 +13,10 @@ export default defineConfig(({ mode }) => ({
       ASSETS: bindings.assets(),
       DB: bindings.d1({ name: 'cycling-coach-fictional-test-db' }),
       COACH_TOKEN: bindings.secret(),
+      ...(mode === 'development' && process.env.COACH_LOCAL_RECORDS === 'true' ? {
+        ENABLE_REAL_RECORDS: bindings.text('true'),
+        REAL_DB: bindings.d1({ name: 'cycling-coach-local-records' })
+      } : {}),
       APP_ORIGIN: bindings.text(mode === 'development'
         ? 'http://127.0.0.1:8789' : 'https://configure-before-deployment.invalid')
     }

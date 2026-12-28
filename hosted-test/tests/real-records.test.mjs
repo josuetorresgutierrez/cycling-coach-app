@@ -1,0 +1,163 @@
+import { after, before, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
+
+const origin = 'http://127.0.0.1:8789';
+const token = randomBytes(32).toString('hex');
+let scratch, mf, db, realDb;
+const options = ({ flag = 'true', binding = true } = {}) => convertV4MiniflareOptions({
+  modules: ['worker.mjs', 'domain.mjs', 'store.mjs', 'approved-plan.mjs', 'plan-page.mjs'].map(path => ({
+    type: 'ESModule', path, contents: readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
+  })),
+  compatibilityDate: '2026-12-26',
+  rootPath: fileURLToPath(new URL('../', import.meta.url)),
+  modulesRoot: fileURLToPath(new URL('../', import.meta.url)),
+  bindings: { COACH_TOKEN: token, APP_ORIGIN: origin, ...(flag === null ? {} : { ENABLE_REAL_RECORDS: flag }) },
+  d1Databases: { DB: 'fictional-test-db', ...(binding ? { REAL_DB: 'local-real-test-db' } : {}) },
+  resourcePersistencePath: join(scratch, 'state'),
+  assets: {
+    directory: fileURLToPath(new URL('../../mobile-prototype/public/', import.meta.url)),
+    binding: 'ASSETS', run_worker_first: true, routerConfig: { has_user_worker: true }
+  }
+});
+const call = (path, { body, rawBody, headers = {}, ...rest } = {}) => mf.dispatchFetch(origin + path, {
+  headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers },
+  ...(rawBody !== undefined ? { method: 'POST', body: rawBody } : body ? { method: 'POST', body: JSON.stringify(body) } : {}), ...rest
+});
+const day = '2026-12-26';
+const meal = (requestId = 'same-id') => ({ requestId, date: day, time: '12:00', description: 'Fictional local namespace test' });
+const configure = async value => {
+  await mf.setOptions(options(value));
+  db = await mf.getD1Database('DB');
+  if (value?.binding !== false) realDb = await mf.getD1Database('REAL_DB');
+};
+before(async () => {
+  scratch = await mkdtemp(join(process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Temp', 'opencode') : tmpdir(), 'coach-real-tests-'));
+  mf = new Miniflare(options());
+  db = await mf.getD1Database('DB'); realDb = await mf.getD1Database('REAL_DB');
+  const schema = await readFile(new URL('../schema.sql', import.meta.url), 'utf8');
+  await db.batch(schema.split(';').filter(sql => sql.trim()).map(sql => db.prepare(sql)));
+  await db.prepare(await readFile(new URL('../approved-plan.sql', import.meta.url), 'utf8')).run();
+  await realDb.prepare(await readFile(new URL('../real-records.sql', import.meta.url), 'utf8')).run();
+});
+beforeEach(async () => {
+  await configure();
+  await db.batch([db.prepare('DELETE FROM records'), db.prepare('DELETE FROM context'), db.prepare('DELETE FROM approved_plan_copy')]);
+  await realDb.prepare('DELETE FROM real_records').run();
+});
+after(async () => {
+  try { await mf?.dispose(); } finally { if (scratch) await rm(scratch, { recursive: true, force: true }); }
+});
+test('real S1/S4: activation is exact and a missing binding fails closed without writes', async () => {
+  for (const [settings, status] of [
+    [{ flag: null }, 404], [{ flag: '' }, 404], [{ flag: 'false' }, 404], [{ flag: 'TRUE' }, 404],
+    [{ flag: 'true', binding: false }, 503]
+  ]) {
+    await configure(settings);
+    for (const path of ['/api/real/meals', '/api/real/readiness']) {
+      assert.equal((await call(path, { body: meal() })).status, status);
+    }
+    assert.equal((await call('/api/real/day')).status, status);
+    assert.equal((await db.prepare('SELECT count(*) AS n FROM records').first()).n, 0);
+    assert.equal((await db.prepare('SELECT count(*) AS n FROM context').first()).n, 0);
+  }
+  await configure();
+  assert.equal((await realDb.prepare('SELECT count(*) AS n FROM real_records').first()).n, 0);
+});
+test('real S2/S4: separate records reuse fields and never receive synthetic context or plan data', async () => {
+  await call('/api/meals', { body: meal() });
+  const before = (await db.prepare('SELECT * FROM context').all()).results;
+  assert.equal((await call('/api/real/meals', { body: meal() })).status, 201);
+  const saved = await call('/api/real/readiness', { body: { requestId: 'rest', date: day, sleepHours: 0 } });
+  assert.equal(saved.status, 201);
+  assert.deepEqual((await saved.json()).record.payload, { date: day, sleepHours: 0 });
+  const response = await call(`/api/real/day?date=${day}`);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('cache-control'), /no-store/);
+  const data = await response.json();
+  assert.equal(data.synthetic, false); assert.equal(data.source, 'athlete-records');
+  assert.equal(data.date, day); assert.equal(data.timezone, 'Atlantic/Canary');
+  assert.equal(data.records.length, 2);
+  assert.ok(data.records.every(row => row.origin === 'athlete-input'));
+  assert.deepEqual(data.missing, []);
+  for (const key of ['sessions', 'guidance', 'plan']) assert.equal(key in data, false);
+  const empty = await (await call('/api/real/day?date=2000-01-01')).json();
+  assert.deepEqual(empty.records, []); assert.deepEqual(empty.missing, ['meal', 'readiness']);
+  assert.deepEqual((await db.prepare('SELECT * FROM context').all()).results, before);
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM records').first()).n, 1);
+  assert.equal((await realDb.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name='context'").first()).n, 0);
+});
+test('real S2/S4: auth, origin and validation rejections leave both stores untouched', async () => {
+  for (const path of ['/api/real/day', '/api/real/meals', '/api/real/readiness']) {
+    assert.equal((await call(path, { headers: { Authorization: '' } })).status, 401);
+    assert.equal((await call(path, { headers: { Origin: 'https://other.example' } })).status, 403);
+  }
+  assert.equal((await call('/api/real/day?date=2026-02-30')).status, 400);
+  assert.equal((await call('/api/real/meals', { body: { ...meal(), time: '24:00' } })).status, 400);
+  assert.equal((await call('/api/real/readiness', { body: { requestId: 'bad', date: day } })).status, 400);
+  assert.equal((await call('/api/real/meals', { body: { ...meal(), table: 'records' } })).status, 400);
+  assert.equal((await realDb.prepare('SELECT count(*) AS n FROM real_records').first()).n, 0);
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM records').first()).n, 0);
+});
+test('real S2/S4: concurrent replay, conflicts, rollback and restart preserve durable identity', async () => {
+  const responses = await Promise.all(Array.from({ length: 8 }, () => call('/api/real/meals', { body: meal() })));
+  assert.deepEqual(responses.map(value => value.status).sort(), [200, 200, 200, 200, 200, 200, 200, 201]);
+  const bodies = await Promise.all(responses.map(value => value.json()));
+  assert.equal(new Set(bodies.map(value => value.record.id)).size, 1);
+  const snapshot = async () => JSON.stringify((await realDb.batch([
+    realDb.prepare('SELECT * FROM real_records ORDER BY seq'), realDb.prepare('SELECT * FROM sqlite_sequence ORDER BY name')
+  ])).map(value => value.results));
+  const before = await snapshot();
+  assert.equal((await call('/api/real/meals', { body: { ...meal(), description: 'Different fictional input' } })).status, 409);
+  assert.equal((await call('/api/real/readiness', { body: { requestId: 'same-id', date: day, fatigue: 2 } })).status, 409);
+  assert.equal(await snapshot(), before);
+  await realDb.prepare("CREATE TRIGGER reject_test BEFORE INSERT ON real_records BEGIN SELECT RAISE(ABORT, 'fictional failure'); END").run();
+  try {
+    assert.equal((await call('/api/real/meals', { body: meal('new-id') })).status, 500);
+    assert.equal(await snapshot(), before);
+  } finally { await realDb.prepare('DROP TRIGGER reject_test').run(); }
+  await mf.dispose(); mf = new Miniflare(options());
+  db = await mf.getD1Database('DB'); realDb = await mf.getD1Database('REAL_DB');
+  const replay = await call('/api/real/meals', { body: meal() });
+  assert.equal(replay.status, 200);
+  assert.equal((await replay.json()).record.id, bodies[0].record.id);
+  assert.equal(await snapshot(), before);
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM records').first()).n, 0);
+});
+test('real S2/S4: real writes never enter fictional reports or plan reads', async () => {
+  const before = (await db.prepare('SELECT * FROM approved_plan_copy').all()).results;
+  assert.equal((await call('/api/real/meals', { body: meal('real-report-isolation') })).status, 201);
+  const changes = await call('/api/changes?cursor=0');
+  assert.equal(changes.status, 200);
+  assert.deepEqual(await changes.json(), { records: [], nextCursor: 0, hasMore: false });
+  const fictional = await call(`/api/day?date=${day}`);
+  assert.equal(fictional.status, 200);
+  const data = await fictional.json();
+  assert.equal(data.synthetic, true); assert.deepEqual(data.records, []);
+  const plan = await call('/api/approved-plan');
+  assert.equal(plan.status, 503);
+  assert.deepEqual(await plan.json(), { error: 'No hay una copia del plan disponible.' });
+  assert.deepEqual((await db.prepare('SELECT * FROM approved_plan_copy').all()).results, before);
+});
+test('real S1/S2/S4: disabled writes preserve existing namespaces before JSON parsing', async () => {
+  await call('/api/meals', { body: meal('fictional-existing') });
+  await call('/api/real/meals', { body: meal('real-existing') });
+  const snapshot = async () => JSON.stringify(await Promise.all([
+    [db, 'records'], [db, 'context'], [db, 'approved_plan_copy'], [db, 'sqlite_sequence'],
+    [realDb, 'real_records'], [realDb, 'sqlite_sequence']
+  ].map(async ([database, table]) => (await database.prepare(`SELECT * FROM ${table}`).all()).results)));
+  const before = await snapshot();
+  await configure({ flag: null });
+  for (const path of ['/api/real/meals', '/api/real/readiness']) {
+    const response = await call(path, { rawBody: '{', headers: { 'Content-Type': 'application/json' } });
+    assert.equal(response.status, 404);
+    assert.deepEqual(await response.json(), { error: 'Ruta no disponible.' });
+    assert.equal(await snapshot(), before);
+  }
+});

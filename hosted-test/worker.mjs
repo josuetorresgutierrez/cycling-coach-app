@@ -77,8 +77,11 @@ export default {
           plan: projectApprovedPlan(JSON.parse(row.body))
         });
       }
-      const store = createStore(env.DB);
-      if (request.method === 'GET' && url.pathname === '/api/day') {
+      const real = ['/api/real/day', '/api/real/meals', '/api/real/readiness'].includes(url.pathname);
+      if (real && env.ENABLE_REAL_RECORDS !== 'true') fail(404, 'Ruta no disponible.');
+      if (real && !env.REAL_DB?.prepare) fail(503, 'Registro personal no configurado.');
+      const store = real ? createStore(env.REAL_DB, undefined, 'real') : createStore(env.DB);
+      if (request.method === 'GET' && url.pathname === (real ? '/api/real/day' : '/api/day')) {
         return json(await store.day(url.searchParams.get('date') ?? canaryDay(new Date())));
       }
       if (request.method === 'GET' && url.pathname === '/api/changes') {
@@ -87,8 +90,9 @@ export default {
         if (!/^\d+$/.test(raw) || !Number.isSafeInteger(cursor)) fail(400, 'Cursor no válido.');
         return json(await store.changes(cursor));
       }
-      if (request.method === 'POST' && ['/api/meals', '/api/readiness'].includes(url.pathname)) {
-        const result = await store.append(url.pathname === '/api/meals' ? 'meal' : 'readiness', await readJson(request));
+      const writes = real ? ['/api/real/meals', '/api/real/readiness'] : ['/api/meals', '/api/readiness'];
+      if (request.method === 'POST' && writes.includes(url.pathname)) {
+        const result = await store.append(url.pathname.endsWith('/meals') ? 'meal' : 'readiness', await readJson(request));
         return json(result, result.replayed ? 200 : 201);
       }
       fail(404, 'Ruta no disponible.');
