@@ -5,7 +5,7 @@ $result = 1
 try {
     New-Item -ItemType Directory -Path $scratch | Out-Null
     $env:COACH_TEST_DIR = $scratch
-    & node --test (Join-Path $PSScriptRoot 'api.test.mjs') (Join-Path $PSScriptRoot 'queue.test.mjs')
+    & node --test (Join-Path $PSScriptRoot 'api.test.mjs') (Join-Path $PSScriptRoot 'queue.test.mjs') (Join-Path $PSScriptRoot 'protected-reader.test.mjs')
     $result = $LASTEXITCODE
 }
 finally {

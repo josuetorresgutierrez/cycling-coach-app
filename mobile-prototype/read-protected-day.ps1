@@ -1,0 +1,58 @@
+[CmdletBinding()]
+param([Parameter(Mandatory = $true)][string]$Date)
+$ErrorActionPreference = 'Stop'
+$process = $null
+$secret = $null
+$started = $false
+$result = 1
+try {
+    $parsed = [datetime]::MinValue
+    if ($Date -notmatch '^\d{4}-\d{2}-\d{2}$' -or -not [datetime]::TryParseExact(
+        $Date, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture,
+        [Globalization.DateTimeStyles]::None, [ref]$parsed)) { throw 'Invalid date.' }
+    $path = Join-Path $PSScriptRoot '.local/prototype-reader-key.dpapi'
+    if ((Get-Item -LiteralPath $path).Length -gt 16384) { throw 'Invalid protected key.' }
+    $secret = ConvertTo-SecureString -String ([System.IO.File]::ReadAllText($path).Trim())
+    $token = [System.Net.NetworkCredential]::new('', $secret).Password
+    if ($token -cnotmatch '^[A-Za-z0-9_-]{32,128}$') { throw 'Invalid key.' }
+    $info = [System.Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = (Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+    $info.Arguments = '"{0}" {1}' -f (Join-Path $PSScriptRoot 'read-protected-day.mjs'), $Date
+    $info.WorkingDirectory = $PSScriptRoot
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.EnvironmentVariables.Clear()
+    foreach ($name in @('SystemRoot', 'WINDIR', 'PATH', 'TEMP', 'TMP', 'LOCALAPPDATA')) {
+        $value = [Environment]::GetEnvironmentVariable($name, 'Process')
+        if ($value) { $info.EnvironmentVariables[$name] = $value }
+    }
+    $info.EnvironmentVariables['COACH_PROTOTYPE_TOKEN'] = $token
+    $process = [System.Diagnostics.Process]::new()
+    $process.StartInfo = $info
+    $started = $process.Start()
+    $stdout = $process.StandardOutput.ReadToEndAsync()
+    $stderr = $process.StandardError.ReadToEndAsync()
+    if (-not $process.WaitForExit(15000)) { throw 'Reader timeout.' }
+    $text = $stdout.GetAwaiter().GetResult()
+    if ($process.ExitCode -ne 0 -or $stderr.GetAwaiter().GetResult() -or
+        $text.Length -gt 2097152 -or $text.Contains($token)) { throw 'Reader failed.' }
+    $data = ConvertFrom-Json -InputObject $text
+    $safe = ConvertTo-Json -InputObject $data -Depth 100 -Compress
+    if ($safe.Contains($token) -or $data.readOnly -ne $true -or $data.imported -ne $false -or
+        $data.source -ne 'http://127.0.0.1:8788' -or $data.snapshot.synthetic -ne $true -or
+        $data.snapshot.date -ne $Date) { throw 'Unexpected result.' }
+    [Console]::Out.WriteLine($safe)
+    $result = 0
+} catch {
+    [Console]::Error.WriteLine('Protected prototype reader unavailable; no data was written.')
+} finally {
+    if ($process) {
+        if ($started -and -not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
+        $process.StartInfo.EnvironmentVariables.Remove('COACH_PROTOTYPE_TOKEN')
+        $process.Dispose()
+    }
+    $token = $null
+    if ($secret) { $secret.Dispose() }
+}
+exit $result

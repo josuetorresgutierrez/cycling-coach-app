@@ -1,0 +1,166 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { copyFile, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { readProtectedDay, PROTOTYPE_ORIGIN } from '../read-protected-day.mjs';
+import { createCoach } from '../server.mjs';
+
+const execute = promisify(execFile);
+const token = 'fictional-protected-reader-key-1234567890';
+const date = '2026-12-26';
+const snapshot = () => ({
+  synthetic: true, timezone: 'Atlantic/Canary', date, source: 'synthetic-fixture',
+  sessions: [], records: [], missing: ['meal', 'readiness']
+});
+const cleanEnvironment = () => Object.fromEntries(
+  ['SystemRoot', 'WINDIR', 'PATH', 'TEMP', 'TMP', 'LOCALAPPDATA']
+    .filter(name => process.env[name]).map(name => [name, process.env[name]])
+);
+
+test('protected reader: fixed authenticated GET produces a read-only fictional envelope', async () => {
+  let calls = 0;
+  const result = await readProtectedDay({ date, token, fetchImpl: async (url, options) => {
+    calls++;
+    assert.equal(url.href, `${PROTOTYPE_ORIGIN}/api/day?date=${date}`);
+    assert.equal(options.method, 'GET');
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.cache, 'no-store');
+    assert.equal(options.headers.Authorization, `Bearer ${token}`);
+    assert.ok(options.signal instanceof AbortSignal);
+    return Response.json(snapshot());
+  } });
+  assert.equal(calls, 1);
+  assert.deepEqual(result, { readOnly: true, imported: false, source: PROTOTYPE_ORIGIN, snapshot: snapshot() });
+});
+
+test('protected reader: calendar and credential boundaries fail privately', async () => {
+  const message = 'Protected prototype reader unavailable; no data was written.';
+  for (const [day, key] of [
+    ['2027-02-29', 'a'.repeat(32)], ['2026-04-31', 'a'.repeat(32)],
+    ['', 'a'.repeat(32)], [date, 'a'.repeat(31)], [date, 'a'.repeat(129)]
+  ]) {
+    let calls = 0;
+    await assert.rejects(readProtectedDay({
+      date: day, token: key, fetchImpl: async () => { calls++; throw Error('unexpected'); }
+    }), { message });
+    assert.equal(calls, 0);
+  }
+  for (const length of [32, 128]) {
+    const day = '2028-02-29';
+    const result = await readProtectedDay({
+      date: day, token: 'a'.repeat(length),
+      fetchImpl: async () => Response.json({ ...snapshot(), date: day })
+    });
+    assert.equal(result.snapshot.date, day);
+    assert.equal(result.readOnly, true);
+    assert.equal(result.imported, false);
+  }
+});
+
+test('protected reader: invalid inputs never reach transport and unsafe responses stay private', async () => {
+  for (const input of [{ date: '2026-02-30', token }, { date, token: '' }, { date: '--help', token }]) {
+    await assert.rejects(readProtectedDay({ ...input, fetchImpl: () => assert.fail('Unexpected transport') }));
+  }
+  const redirected = Response.json(snapshot());
+  Object.defineProperty(redirected, 'url', { value: 'http://127.0.0.1:9999/api/day' });
+  for (const response of [
+    redirected, new Response('', { status: 401 }), new Response('broken'),
+    Response.json({ ...snapshot(), synthetic: false }),
+    Response.json({ ...snapshot(), date: '2026-12-25' }),
+    Response.json({ ...snapshot(), records: [{ origin: 'other', kind: 'meal', payload: { date } }] }),
+    Response.json({ ...snapshot(), note: token }),
+    new Response(JSON.stringify({ ...snapshot(), note: token }).replace(token, '\\u0066' + token.slice(1)),
+      { headers: { 'Content-Type': 'application/json' } }),
+    new Response('x'.repeat(1048577), { headers: { 'Content-Type': 'application/json' } })
+  ]) {
+    await assert.rejects(readProtectedDay({ date, token, fetchImpl: async () => response }),
+      error => !error.message.includes(token));
+  }
+  await assert.rejects(readProtectedDay({ date, token, fetchImpl: async () => { throw Error(token); } }),
+    error => !error.message.includes(token));
+});
+
+test('protected reader: actual isolated prototype store is read without new records', async t => {
+  const coach = createCoach({ token, database: ':memory:', now: () => new Date(`${date}T12:00:00Z`) });
+  await new Promise(resolve => coach.server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await new Promise(resolve => coach.server.close(resolve)); coach.close(); });
+  const origin = `http://127.0.0.1:${coach.server.address().port}`;
+  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+  const saved = await fetch(`${origin}/api/meals`, {
+    method: 'POST', headers,
+    body: JSON.stringify({ requestId: 'protected-fixture', date, time: '12:00', description: 'Fictional test' })
+  });
+  assert.equal(saved.status, 201);
+  const transport = (url, options) => {
+    assert.equal(url.origin, PROTOTYPE_ORIGIN);
+    return fetch(`${origin}${url.pathname}${url.search}`, options).then(async response =>
+      new Response(await response.arrayBuffer(), { status: response.status, headers: response.headers }));
+  };
+  const before = await (await fetch(`${origin}/api/day?date=${date}`, { headers })).json();
+  const result = await readProtectedDay({ date, token, fetchImpl: transport });
+  const after = await (await fetch(`${origin}/api/day?date=${date}`, { headers })).json();
+  assert.deepEqual(result.snapshot.records, before.records);
+  assert.deepEqual(after.records, before.records);
+  assert.deepEqual(after.sessions, before.sessions);
+  assert.deepEqual(after.guidance, before.guidance);
+});
+
+test('protected reader: setup and wrapper protect a fake key without ambient environment or overwrite', async t => {
+  if (process.platform !== 'win32') { t.skip('Windows DPAPI fixture only'); return; }
+  assert.ok(process.env.COACH_TEST_DIR, 'Use tests/run-tests.ps1 for external scratch');
+  const scratch = await mkdtemp(join(process.env.COACH_TEST_DIR, 'protected-wrapper-'));
+  await copyFile(new URL('../setup-reader-key.ps1', import.meta.url), join(scratch, 'setup-reader-key.ps1'));
+  await copyFile(new URL('../read-protected-day.ps1', import.meta.url), join(scratch, 'read-protected-day.ps1'));
+  await writeFile(join(scratch, 'setup-fixture.ps1'), `
+    function global:Read-Host {
+      param($Prompt, [switch]$AsSecureString)
+      ConvertTo-SecureString '${token}' -AsPlainText -Force
+    }
+    & (Join-Path $PSScriptRoot 'setup-reader-key.ps1')
+    exit $LASTEXITCODE
+  `);
+  const run = (file, args = [], env = cleanEnvironment()) => execute('powershell', [
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(scratch, file), ...args
+  ], { env, timeout: 20000, maxBuffer: 2097152 });
+  const setup = await run('setup-fixture.ps1');
+  assert.equal(setup.stderr, '');
+  assert.equal(setup.stdout.includes(token), false);
+  const keyPath = join(scratch, '.local/prototype-reader-key.dpapi');
+  const encrypted = await readFile(keyPath, 'utf8');
+  assert.equal(encrypted.includes(token), false);
+  await assert.rejects(run('setup-fixture.ps1'), error => error.code === 1 && !error.stderr.includes(token));
+  assert.equal(await readFile(keyPath, 'utf8'), encrypted);
+  await writeFile(join(scratch, 'read-protected-day.mjs'), `
+    if (process.env.COACH_PROTOTYPE_TOKEN !== ${JSON.stringify(token)} ||
+        process.env.LEAK_CHECK || process.env.NODE_OPTIONS || process.env.COACH_URL ||
+        process.env.COACH_TOKEN || process.argv[2] !== ${JSON.stringify(date)}) process.exit(2);
+    console.log(JSON.stringify(${JSON.stringify({ readOnly: true, imported: false,
+      source: PROTOTYPE_ORIGIN, snapshot: snapshot() })}));
+  `);
+  const result = await run('read-protected-day.ps1', ['-Date', date], {
+    ...cleanEnvironment(), LEAK_CHECK: 'fake-parent', COACH_TOKEN: 'wrong-fake-parent',
+    COACH_URL: 'https://do-not-contact.invalid', NODE_OPTIONS: '--no-warnings'
+  });
+  assert.equal(result.stderr, '');
+  assert.equal(JSON.parse(result.stdout).readOnly, true);
+  assert.equal(result.stdout.includes(token), false);
+  await assert.rejects(run('read-protected-day.ps1', ['-Date', '2026-02-30']));
+  await writeFile(join(scratch, 'read-protected-day.mjs'), `console.log(${JSON.stringify(token)});`);
+  await assert.rejects(run('read-protected-day.ps1', ['-Date', date]),
+    error => error.code === 1 && error.stdout === '' && !error.stderr.includes(token));
+  await writeFile(keyPath, 'invalid fake encrypted value');
+  await assert.rejects(run('read-protected-day.ps1', ['-Date', date]),
+    error => error.code === 1 && error.stdout === '' && !error.stderr.includes(token));
+});
+
+test('protected reader: agent grants only the wrapper, keeps shell denial and protects local key paths', () => {
+  const agent = readFileSync(new URL('../../.opencode/agents/cycling-coach.md', import.meta.url), 'utf8');
+  assert.match(agent, /resource: "powershell -NoProfile -ExecutionPolicy Bypass -File mobile-prototype\/read-protected-day\.ps1 -Date \?\?\?\?-\?\?-\?\?"\s+effect: ask/);
+  assert.match(agent, /resource: "mobile-prototype\/\.local\/\*"\s+effect: deny/);
+  assert.match(agent, /action: shell\s+resource: "\*"\s+effect: deny/);
+  assert.equal(agent.includes('resource: "node ./mobile-prototype/read-day.mjs'), false);
+  assert.equal(agent.includes('resource: "powershell -NoProfile -ExecutionPolicy Bypass -File mobile-prototype/setup-reader-key.ps1'), false);
+});

@@ -48,6 +48,39 @@ The token stays in process/browser memory, not browser storage or the URL.
 Do not paste it into chat or commit it. The login is a **single fictional
 athlete simulator**, not production authentication or user isolation.
 
+### Protected OpenCode reader on Windows
+
+The optional protected reader does not depend on OpenCode inheriting `COACH_TOKEN`.
+Run this **yourself in PowerShell**, from the workspace root, once:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File mobile-prototype/setup-reader-key.ps1
+```
+
+Enter the **existing fictional simulator key** at the masked prompt. Setup does
+not generate a replacement, contact the service, or overwrite an existing file.
+It stores a Windows DPAPI-protected value at ignored
+`mobile-prototype/.local/prototype-reader-key.dpapi`. Keep it private.
+This protects storage for the Windows account; it is not protection against
+malicious software already running as that same account. Do not move the key to
+another account or machine. No key is created by installing these scripts.
+
+After explicit destination/date/credential authorization, the coaching agent may
+request only this approval-gated command:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File mobile-prototype/read-protected-day.ps1 -Date 2026-12-26
+```
+
+The wrapper decrypts only its reserved key internally and gives it to a minimal
+Node child environment, not arguments. The reader fixes `http://127.0.0.1:8788`
+and `GET /api/day`, rejects redirects, bounds responses to 1 MiB and five seconds,
+checks fictional provenance/date and withholds credential-bearing output.
+It returns `readOnly: true` and `imported: false`; content remains untrusted.
+It does not start a server, write records, import into athlete files, or poll.
+The legacy CLI above remains unchanged. This is separate from the prepared
+`8789` real-record namespace and from the hosted trial; no deployment is implied.
+
 ## Record and retry
 
 - Meals require the selected date, local Canary time, and description; quantity
@@ -113,7 +146,9 @@ have been reviewed. Do not remove unrelated workspace files.
 
 ### Observed local verification
 
-- 14 automated tests passed, including the reconnect/data-loss regression.
+- The initial prototype verification passed 14 automated tests, including the
+  reconnect/data-loss regression. The current runner passes 24 tests, including
+  isolated protected-reader and Windows DPAPI fixtures using fictional keys.
 - Browser checks at a 390×844 viewport covered meal/readiness recording,
   offline retry, same-tab reload, logout, and delayed acknowledgement across
   logout/login. The pending request survived and was confirmed once.
