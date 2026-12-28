@@ -117,7 +117,31 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
     'after-encrypt', 'before-open', 'before-write', 'fixture-entered', 'mock-entered',
     'before-command-lookup', 'command-resolved', 'secure-value-created',
     'before-module-import', 'module-imported'];
-  const stage = name => `[System.IO.File]::AppendAllText((Join-Path $PSScriptRoot 'setup-stages.log'), '${name}' + [Environment]::NewLine)`;
+  // These statements use no cmdlets, so logging does not itself require command discovery.
+  const traceStatement = (file, name) => `[System.IO.File]::AppendAllText([System.IO.Path]::Combine($PSScriptRoot, '${file}'), ('${name}|' + [System.Diagnostics.Stopwatch]::GetTimestamp() + '|' + [System.Diagnostics.Stopwatch]::Frequency + [Environment]::NewLine))`;
+  const readStageTrace = async (file, allowed) => {
+    const text = await readFile(join(scratch, file), 'utf8').catch(() => '');
+    const timeline = [];
+    let origin;
+    let frequency;
+    let previous;
+    for (const line of text.split(/\r?\n/)) {
+      const match = /^([a-z-]+)\|([0-9]{1,20})\|([0-9]{1,20})$/.exec(line);
+      if (!match || !allowed.includes(match[1])) continue;
+      const ticks = BigInt(match[2]);
+      const rate = BigInt(match[3]);
+      if (rate === 0n || (frequency !== undefined && rate !== frequency) ||
+          (previous !== undefined && ticks < previous)) continue;
+      origin ??= ticks;
+      frequency ??= rate;
+      const elapsedMs = Number((ticks - origin) * 1000n / rate);
+      if (!Number.isSafeInteger(elapsedMs)) continue;
+      timeline.push({ stage: match[1], elapsedMs });
+      previous = ticks;
+    }
+    return timeline;
+  };
+  const stage = name => traceStatement('setup-stages.log', name);
   let setupScript = await readFile(new URL('../setup-reader-key.ps1', import.meta.url), 'utf8');
   for (const [anchor, name] of [
     ["    if ([Environment]::OSVersion", 'script-entered'],
@@ -139,7 +163,7 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
     'before-node-resolution', 'node-resolved', 'before-node-start', 'node-started', 'node-exited',
     'before-child-output-check', 'before-json', 'json-parsed', 'before-envelope-check',
     'envelope-validated', 'wrapper-caught'];
-  const wrapperStage = name => `[System.IO.File]::AppendAllText((Join-Path $PSScriptRoot 'wrapper-stages.log'), '${name}' + [Environment]::NewLine)`;
+  const wrapperStage = name => traceStatement('wrapper-stages.log', name);
   let wrapperScript = await readFile(join(scratch, 'read-protected-day.ps1'), 'utf8');
   for (const [anchor, name] of [
     ['    $parsed = [datetime]::MinValue', 'wrapper-entered'],
@@ -238,9 +262,10 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
   try {
     setup = await run('setup-fixture.ps1');
   } finally {
-    const trace = await readFile(join(scratch, 'setup-stages.log'), 'utf8').catch(() => '');
-    const reached = trace.split(/\r?\n/).filter(name => stages.includes(name));
+    const timeline = await readStageTrace('setup-stages.log', stages);
+    const reached = timeline.map(entry => entry.stage);
     t.diagnostic(`Fictional setup stages: ${reached.join(' -> ') || 'no stage recorded'}`);
+    t.diagnostic(`Fictional setup timeline: ${JSON.stringify(timeline)}`);
     if (setup) {
       assert.deepEqual(reached, ['fixture-entered', 'before-module-import', 'module-imported',
         'script-entered', 'before-read',
@@ -320,9 +345,10 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
       COACH_URL: 'https://do-not-contact.invalid', NODE_OPTIONS: '--no-warnings'
     });
   } finally {
-    const trace = await readFile(join(scratch, 'wrapper-stages.log'), 'utf8').catch(() => '');
-    const reached = trace.split(/\r?\n/).filter(name => wrapperStages.includes(name));
+    const timeline = await readStageTrace('wrapper-stages.log', wrapperStages);
+    const reached = timeline.map(entry => entry.stage);
     t.diagnostic(`Fictional wrapper stages: ${reached.join(' -> ') || 'no stage recorded'}`);
+    t.diagnostic(`Fictional wrapper timeline: ${JSON.stringify(timeline)}`);
     if (result) assert.deepEqual(reached, wrapperStages.slice(0, -1));
   }
   assert.equal(result.stderr, '');
