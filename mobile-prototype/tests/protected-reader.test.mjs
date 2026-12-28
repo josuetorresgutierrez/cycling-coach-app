@@ -116,7 +116,7 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
   const stages = ['script-entered', 'before-read', 'after-read', 'before-encrypt',
     'after-encrypt', 'before-open', 'before-write', 'fixture-entered', 'mock-entered',
     'before-command-lookup', 'command-resolved', 'secure-value-created',
-    'before-module-import', 'module-imported'];
+    'before-module-import', 'module-imported', 'before-setup-invoke', 'setup-returned'];
   // These statements use no cmdlets, so logging does not itself require command discovery.
   const traceStatement = (file, name) => `[System.IO.File]::AppendAllText([System.IO.Path]::Combine($PSScriptRoot, '${file}'), ('${name}|' + [System.Diagnostics.Stopwatch]::GetTimestamp() + '|' + [System.Diagnostics.Stopwatch]::Frequency + [Environment]::NewLine))`;
   const readStageTrace = async (file, allowed) => {
@@ -205,7 +205,9 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
       ${stage('secure-value-created')}
       $secureValue
     }
-    & (Join-Path $PSScriptRoot 'setup-reader-key.ps1')
+    ${stage('before-setup-invoke')}
+    & ([System.IO.Path]::Combine($PSScriptRoot, 'setup-reader-key.ps1'))
+    ${stage('setup-returned')}
     exit $LASTEXITCODE
   `);
   const operationLabels = new Map([
@@ -268,9 +270,10 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
     t.diagnostic(`Fictional setup timeline: ${JSON.stringify(timeline)}`);
     if (setup) {
       assert.deepEqual(reached, ['fixture-entered', 'before-module-import', 'module-imported',
-        'script-entered', 'before-read',
+        'before-setup-invoke', 'script-entered', 'before-read',
         'mock-entered', 'before-command-lookup', 'command-resolved', 'secure-value-created',
-        'after-read', 'before-encrypt', 'after-encrypt', 'before-open', 'before-write']);
+        'after-read', 'before-encrypt', 'after-encrypt', 'before-open', 'before-write',
+        'setup-returned']);
     } else {
       // Separate children; only the comparison probe receives the fixed Windows-context allowlist.
       const start = "[Console]::Out.WriteLine('probe-started')";
