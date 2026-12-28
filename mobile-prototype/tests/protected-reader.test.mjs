@@ -114,7 +114,8 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
   const scratch = await mkdtemp(join(process.env.COACH_TEST_DIR, 'protected-wrapper-'));
   // Instrument only the disposable script copy; never record key values or environment contents.
   const stages = ['script-entered', 'before-read', 'after-read', 'before-encrypt',
-    'after-encrypt', 'before-open', 'before-write', 'fixture-entered', 'mock-entered'];
+    'after-encrypt', 'before-open', 'before-write', 'fixture-entered', 'mock-entered',
+    'before-command-lookup', 'command-resolved', 'secure-value-created'];
   const stage = name => `[System.IO.File]::AppendAllText((Join-Path $PSScriptRoot 'setup-stages.log'), '${name}' + [Environment]::NewLine)`;
   let setupScript = await readFile(new URL('../setup-reader-key.ps1', import.meta.url), 'utf8');
   for (const [anchor, name] of [
@@ -138,7 +139,13 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
     function global:Read-Host {
       param($Prompt, [switch]$AsSecureString)
       ${stage('mock-entered')}
-      ConvertTo-SecureString '${token}' -AsPlainText -Force
+      ${stage('before-command-lookup')}
+      # Explicit discovery may trigger module loading; report no command or module details.
+      $null = Get-Command -Name ConvertTo-SecureString -ErrorAction Stop
+      ${stage('command-resolved')}
+      $secureValue = ConvertTo-SecureString '${token}' -AsPlainText -Force
+      ${stage('secure-value-created')}
+      $secureValue
     }
     & (Join-Path $PSScriptRoot 'setup-reader-key.ps1')
     exit $LASTEXITCODE
@@ -155,7 +162,8 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
     t.diagnostic(`Fictional setup stages: ${reached.join(' -> ') || 'no stage recorded'}`);
     if (setup) {
       assert.deepEqual(reached, ['fixture-entered', 'script-entered', 'before-read',
-        'mock-entered', 'after-read', 'before-encrypt', 'after-encrypt', 'before-open', 'before-write']);
+        'mock-entered', 'before-command-lookup', 'command-resolved', 'secure-value-created',
+        'after-read', 'before-encrypt', 'after-encrypt', 'before-open', 'before-write']);
     }
   }
   assert.equal(setup.stderr, '');
