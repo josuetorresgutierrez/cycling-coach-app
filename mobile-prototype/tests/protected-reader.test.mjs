@@ -135,6 +135,35 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
   }
   await writeFile(join(scratch, 'setup-reader-key.ps1'), setupScript);
   await copyFile(new URL('../read-protected-day.ps1', import.meta.url), join(scratch, 'read-protected-day.ps1'));
+  const wrapperStages = ['wrapper-entered', 'before-key-file', 'before-decrypt', 'after-decrypt',
+    'before-node-resolution', 'node-resolved', 'before-node-start', 'node-started', 'node-exited',
+    'before-child-output-check', 'before-json', 'json-parsed', 'before-envelope-check',
+    'envelope-validated', 'wrapper-caught'];
+  const wrapperStage = name => `[System.IO.File]::AppendAllText((Join-Path $PSScriptRoot 'wrapper-stages.log'), '${name}' + [Environment]::NewLine)`;
+  let wrapperScript = await readFile(join(scratch, 'read-protected-day.ps1'), 'utf8');
+  for (const [anchor, name] of [
+    ['    $parsed = [datetime]::MinValue', 'wrapper-entered'],
+    ['    $path = Join-Path', 'before-key-file'],
+    ['    $secret = ConvertTo-SecureString', 'before-decrypt'],
+    ['    $token = [System.Net.NetworkCredential]', 'after-decrypt'],
+    ['    $info.FileName = (Get-Command node.exe', 'before-node-resolution'],
+    ['    $info.Arguments =', 'node-resolved'],
+    ['    $started = $process.Start()', 'before-node-start'],
+    ['    $stdout = $process.StandardOutput.ReadToEndAsync()', 'node-started'],
+    ['    $text = $stdout.GetAwaiter().GetResult()', 'node-exited'],
+    ['    if ($process.ExitCode -ne 0', 'before-child-output-check'],
+    ['    $data = ConvertFrom-Json', 'before-json'],
+    ['    $safe = ConvertTo-Json', 'json-parsed'],
+    ['    if ($safe.Contains($token)', 'before-envelope-check'],
+    ['    [Console]::Out.WriteLine($safe)', 'envelope-validated'],
+    ['    [Console]::Error.WriteLine(', 'wrapper-caught']
+  ]) {
+    assert.ok(wrapperScript.includes(anchor), `Missing wrapper diagnostic anchor: ${name}`);
+    assert.equal(wrapperScript.indexOf(anchor), wrapperScript.lastIndexOf(anchor),
+      `Ambiguous wrapper diagnostic anchor: ${name}`);
+    wrapperScript = wrapperScript.replace(anchor, `    ${wrapperStage(name)}\n${anchor}`);
+  }
+  await writeFile(join(scratch, 'read-protected-day.ps1'), wrapperScript);
   await writeFile(join(scratch, 'setup-fixture.ps1'), `
     ${stage('fixture-entered')}
     ${stage('before-module-import')}
@@ -228,10 +257,18 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
     console.log(JSON.stringify(${JSON.stringify({ readOnly: true, imported: false,
       source: PROTOTYPE_ORIGIN, snapshot: snapshot() })}));
   `);
-  const result = await run('read-protected-day.ps1', ['-Date', date], {
-    ...cleanEnvironment(), LEAK_CHECK: 'fake-parent', COACH_TOKEN: 'wrong-fake-parent',
-    COACH_URL: 'https://do-not-contact.invalid', NODE_OPTIONS: '--no-warnings'
-  });
+  let result;
+  try {
+    result = await run('read-protected-day.ps1', ['-Date', date], {
+      ...cleanEnvironment(), LEAK_CHECK: 'fake-parent', COACH_TOKEN: 'wrong-fake-parent',
+      COACH_URL: 'https://do-not-contact.invalid', NODE_OPTIONS: '--no-warnings'
+    });
+  } finally {
+    const trace = await readFile(join(scratch, 'wrapper-stages.log'), 'utf8').catch(() => '');
+    const reached = trace.split(/\r?\n/).filter(name => wrapperStages.includes(name));
+    t.diagnostic(`Fictional wrapper stages: ${reached.join(' -> ') || 'no stage recorded'}`);
+    if (result) assert.deepEqual(reached, wrapperStages.slice(0, -1));
+  }
   assert.equal(result.stderr, '');
   assert.equal(JSON.parse(result.stdout).readOnly, true);
   assert.equal(result.stdout.includes(token), false);
