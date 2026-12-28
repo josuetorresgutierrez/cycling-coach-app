@@ -117,3 +117,10 @@ or `records`, and there is no public plan-write API. `/api/day`, the coaching re
 and `/` remain the fictional simulator. Use `/plan` for the real approved portions.
 Do not blindly deploy the guarded local config; preserve the live trial origin,
 database binding, asset binding and existing secret through the authorized session.
+
+## Browser acknowledgement compatibility
+
+The shared browser adapts the hosted `{ replayed, record }` acknowledgement to the
+same confirmed-record shape used by the local prototype before clearing a pending
+entry. The API envelope and the queue's nonempty record-ID check are unchanged.
+Malformed or missing confirmations retain the pending entry for safe retry.

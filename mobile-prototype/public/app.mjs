@@ -1,4 +1,4 @@
-import { createQueue } from './queue.mjs';
+import { createQueue, recordAcknowledgement } from './queue.mjs';
 
 const $ = id => document.getElementById(id);
 let token = '';
@@ -76,7 +76,7 @@ async function flush() {
   try {
     await activeQueue.flush(item => {
       if (current !== session) throw new Error('La conexión ha cambiado; conserva el envío pendiente.');
-      return request(item.path, item.body, credential);
+      return request(item.path, item.body, credential).then(recordAcknowledgement);
     });
     if (current !== session) return;
     status('Guardado confirmado por el servidor.');

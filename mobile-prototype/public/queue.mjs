@@ -1,4 +1,8 @@
 const key = 'coach-synthetic-pending-v1';
+export function recordAcknowledgement(response) {
+  if (response && typeof response === 'object' && Object.hasOwn(response, 'record')) return response.record;
+  return response;
+}
 export function createQueue(storage) {
   const read = () => {
     const saved = storage.getItem(key);
