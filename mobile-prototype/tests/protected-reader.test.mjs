@@ -115,7 +115,8 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
   // Instrument only the disposable script copy; never record key values or environment contents.
   const stages = ['script-entered', 'before-read', 'after-read', 'before-encrypt',
     'after-encrypt', 'before-open', 'before-write', 'fixture-entered', 'mock-entered',
-    'before-command-lookup', 'command-resolved', 'secure-value-created'];
+    'before-command-lookup', 'command-resolved', 'secure-value-created',
+    'before-module-import', 'module-imported'];
   const stage = name => `[System.IO.File]::AppendAllText((Join-Path $PSScriptRoot 'setup-stages.log'), '${name}' + [Environment]::NewLine)`;
   let setupScript = await readFile(new URL('../setup-reader-key.ps1', import.meta.url), 'utf8');
   for (const [anchor, name] of [
@@ -136,6 +137,10 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
   await copyFile(new URL('../read-protected-day.ps1', import.meta.url), join(scratch, 'read-protected-day.ps1'));
   await writeFile(join(scratch, 'setup-fixture.ps1'), `
     ${stage('fixture-entered')}
+    ${stage('before-module-import')}
+    # Load only the built-in module from this child process's installation, not discovery paths.
+    Import-Module -Name ($PSHOME + '\\Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
+    ${stage('module-imported')}
     function global:Read-Host {
       param($Prompt, [switch]$AsSecureString)
       ${stage('mock-entered')}
@@ -161,7 +166,8 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
     const reached = trace.split(/\r?\n/).filter(name => stages.includes(name));
     t.diagnostic(`Fictional setup stages: ${reached.join(' -> ') || 'no stage recorded'}`);
     if (setup) {
-      assert.deepEqual(reached, ['fixture-entered', 'script-entered', 'before-read',
+      assert.deepEqual(reached, ['fixture-entered', 'before-module-import', 'module-imported',
+        'script-entered', 'before-read',
         'mock-entered', 'before-command-lookup', 'command-resolved', 'secure-value-created',
         'after-read', 'before-encrypt', 'after-encrypt', 'before-open', 'before-write']);
     } else {
