@@ -164,6 +164,48 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
       assert.deepEqual(reached, ['fixture-entered', 'script-entered', 'before-read',
         'mock-entered', 'before-command-lookup', 'command-resolved', 'secure-value-created',
         'after-read', 'before-encrypt', 'after-encrypt', 'before-open', 'before-write']);
+    } else {
+      // Separate child processes, same isolated environment and timeout. Never replace the setup failure.
+      const start = "[Console]::Out.WriteLine('probe-started')";
+      const probes = [
+        ['startup', start],
+        ['trace', `${start}
+          [System.IO.File]::AppendAllText(($PSScriptRoot + '\\probe-trace.log'), 'trace-written')
+          [Console]::Out.WriteLine('probe-completed')`],
+        ['conversion', `${start}
+          [Console]::Out.WriteLine('before-conversion')
+          $value = ConvertTo-SecureString '${token}' -AsPlainText -Force
+          if ($null -eq $value) { exit 1 }
+          [Console]::Out.WriteLine('conversion-completed')
+          $value.Dispose()`]
+      ];
+      const markers = ['probe-started', 'probe-completed', 'before-conversion', 'conversion-completed'];
+      for (const [name, script] of probes) {
+        const started = Date.now();
+        let ok = false;
+        let result;
+        try {
+          await writeFile(join(scratch, `probe-${name}.ps1`), `$ErrorActionPreference = 'Stop'\n${script}`);
+          result = await run(`probe-${name}.ps1`);
+          ok = true;
+        } catch (error) {
+          result = error;
+        }
+        const output = typeof result.stdout === 'string' ? result.stdout : '';
+        const traceWritten = name === 'trace'
+          ? await readFile(join(scratch, 'probe-trace.log'), 'utf8')
+            .then(text => text === 'trace-written').catch(() => false)
+          : undefined;
+        t.diagnostic(`Fictional setup probe ${name}: ${JSON.stringify({
+          ok, elapsedMs: Date.now() - started,
+          exitCode: ok ? 0 : Number.isInteger(result.code) ? result.code : null,
+          killed: result.killed === true,
+          signal: result.signal === 'SIGTERM' ? 'SIGTERM' : null,
+          markers: output.split(/\r?\n/).filter(value => markers.includes(value)).slice(0, 4),
+          stderrPresent: typeof result.stderr === 'string' && result.stderr.length > 0,
+          traceWritten
+        })}`);
+      }
     }
   }
   assert.equal(setup.stderr, '');
