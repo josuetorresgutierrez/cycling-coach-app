@@ -2,6 +2,7 @@ import { canaryDay, fail } from './domain.mjs';
 import { createStore } from './store.mjs';
 import { projectApprovedPlan } from './approved-plan.mjs';
 import { planHtml, planClient } from './plan-page.mjs';
+import { createRealHtml, realClient } from './real-page.mjs';
 
 const assets = new Set(['/', '/index.html', '/app.mjs', '/queue.mjs', '/style.css', '/manifest.json', '/icon.svg', '/sw.js']);
 const headers = {
@@ -55,6 +56,19 @@ export default {
       const url = new URL(request.url);
       if (url.origin !== configured.origin) fail(403, 'Host no permitido.');
       if (request.headers.has('Origin') && request.headers.get('Origin') !== configured.origin) fail(403, 'Origen no permitido.');
+      if (request.method === 'GET' && ['/local-records', '/real-app.mjs', '/real-queue.mjs'].includes(url.pathname)) {
+        if (env.ENABLE_REAL_RECORDS !== 'true') fail(404, 'Ruta no disponible.');
+        if (!env.REAL_DB?.prepare) fail(503, 'Registro personal no configurado.');
+        if (url.pathname === '/real-app.mjs') {
+          return new Response(realClient, { headers: { ...headers, 'Content-Type': 'text/javascript; charset=utf-8' } });
+        }
+        const page = url.pathname === '/local-records';
+        const response = await env.ASSETS.fetch(new URL(page ? '/' : '/queue.mjs', url).href);
+        if (!response.ok) fail(503, 'Pantalla local no disponible.');
+        return new Response(page ? createRealHtml(await response.text()) : response.body, {
+          headers: { ...headers, 'Content-Type': page ? 'text/html; charset=utf-8' : 'text/javascript; charset=utf-8' }
+        });
+      }
       if (request.method === 'GET' && ['/plan', '/plan-view.mjs'].includes(url.pathname)) {
         return new Response(url.pathname === '/plan' ? planHtml : planClient, {
           headers: { ...headers, 'Content-Type': url.pathname === '/plan' ? 'text/html; charset=utf-8' : 'text/javascript; charset=utf-8' }

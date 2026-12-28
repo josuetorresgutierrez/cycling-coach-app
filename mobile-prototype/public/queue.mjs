@@ -1,14 +1,19 @@
-const key = 'coach-synthetic-pending-v1';
+const contexts = {
+  synthetic: { key: 'coach-synthetic-pending-v1', paths: ['/api/meals', '/api/readiness'] },
+  real: { key: 'coach-real-local-pending-v1', paths: ['/api/real/meals', '/api/real/readiness'] }
+};
 export function recordAcknowledgement(response) {
   if (response && typeof response === 'object' && Object.hasOwn(response, 'record')) return response.record;
   return response;
 }
-export function createQueue(storage) {
+export function createQueue(storage, context = 'synthetic') {
+  if (!Object.hasOwn(contexts, context)) throw new Error('Contexto de cola no válido.');
+  const { key, paths } = contexts[context];
   const read = () => {
     const saved = storage.getItem(key);
     const items = saved ? JSON.parse(saved) : [];
     if (!Array.isArray(items) || items.some(item =>
-      !['/api/meals', '/api/readiness'].includes(item?.path) ||
+      !paths.includes(item?.path) ||
       typeof item.body?.requestId !== 'string')) throw new Error('Cola local no válida; conserva el contenido para revisarlo.');
     return items;
   };
@@ -19,7 +24,7 @@ export function createQueue(storage) {
     pending: () => read(),
     enqueue(path, payload) {
       const items = read();
-      if (!['/api/meals', '/api/readiness'].includes(path)) throw new Error('Operación no disponible.');
+      if (!paths.includes(path)) throw new Error('Operación no disponible.');
       if (items.some(item => item.path === path)) throw new Error('Hay un envío pendiente de este formulario. Reintenta primero.');
       const item = { path, body: { ...structuredClone(payload), requestId: crypto.randomUUID() } };
       commit([...items, item]);
