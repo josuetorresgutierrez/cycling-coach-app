@@ -184,9 +184,56 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
     & (Join-Path $PSScriptRoot 'setup-reader-key.ps1')
     exit $LASTEXITCODE
   `);
-  const run = (file, args = [], env = cleanEnvironment()) => execute('powershell', [
-    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(scratch, file), ...args
-  ], { env, timeout: 20000, maxBuffer: 2097152 });
+  const operationLabels = new Map([
+    ['setup-fixture.ps1', 'setup'],
+    ['read-protected-day.ps1', 'wrapper'],
+    ['probe-startup.ps1', 'probe-startup'],
+    ['probe-trace.ps1', 'probe-trace'],
+    ['probe-conversion.ps1', 'probe-conversion'],
+    ['probe-conversion-windows-context.ps1', 'probe-conversion-windows-context']
+  ]);
+  let runId = 0;
+  const run = async (file, args = [], env = cleanEnvironment()) => {
+    const id = ++runId;
+    const operation = operationLabels.get(file) ?? 'unlisted';
+    const started = Date.now();
+    const signalLabel = value => value == null ? null : value === 'SIGTERM' ? 'SIGTERM' : 'other';
+    const report = (event, details = {}) => t.diagnostic(`Fictional subprocess: ${JSON.stringify({
+      id, operation, event, elapsedMs: Math.max(0, Date.now() - started), ...details
+    })}`);
+    const summary = (value, ok) => ({
+      ok, exitCode: ok ? 0 : Number.isInteger(value.code) ? value.code : null,
+      spawnErrorCode: ['ENOENT', 'EACCES', 'EPERM'].includes(value.code) ? value.code : null,
+      killed: value.killed === true, signal: signalLabel(value.signal),
+      stdoutChars: typeof value.stdout === 'string' ? value.stdout.length : null,
+      stderrChars: typeof value.stderr === 'string' ? value.stderr.length : null
+    });
+    let heartbeat;
+    report('start');
+    try {
+      const pending = execute('powershell', [
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(scratch, file), ...args
+      ], { env, timeout: 20000, maxBuffer: 2097152 });
+      pending.child.once('spawn', () => report('spawned'));
+      pending.child.once('exit', (code, signal) => report('exited', {
+        exitCode: Number.isInteger(code) ? code : null, signal: signalLabel(signal)
+      }));
+      let waits = 0;
+      heartbeat = setInterval(() => {
+        report('waiting');
+        if (++waits === 3) clearInterval(heartbeat);
+      }, 5000);
+      heartbeat.unref();
+      const result = await pending;
+      report('complete', summary(result, true));
+      return result;
+    } catch (error) {
+      report('complete', summary(error, false));
+      throw error;
+    } finally {
+      clearInterval(heartbeat);
+    }
+  };
   let setup;
   try {
     setup = await run('setup-fixture.ps1');
