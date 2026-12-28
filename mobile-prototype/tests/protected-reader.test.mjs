@@ -112,11 +112,32 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
   if (process.platform !== 'win32') { t.skip('Windows DPAPI fixture only'); return; }
   assert.ok(process.env.COACH_TEST_DIR, 'Use tests/run-tests.ps1 for external scratch');
   const scratch = await mkdtemp(join(process.env.COACH_TEST_DIR, 'protected-wrapper-'));
-  await copyFile(new URL('../setup-reader-key.ps1', import.meta.url), join(scratch, 'setup-reader-key.ps1'));
+  // Instrument only the disposable script copy; never record key values or environment contents.
+  const stages = ['script-entered', 'before-read', 'after-read', 'before-encrypt',
+    'after-encrypt', 'before-open', 'before-write', 'fixture-entered', 'mock-entered'];
+  const stage = name => `[System.IO.File]::AppendAllText((Join-Path $PSScriptRoot 'setup-stages.log'), '${name}' + [Environment]::NewLine)`;
+  let setupScript = await readFile(new URL('../setup-reader-key.ps1', import.meta.url), 'utf8');
+  for (const [anchor, name] of [
+    ["    if ([Environment]::OSVersion", 'script-entered'],
+    ['    $secret = Read-Host', 'before-read'],
+    ['    $plain = [System.Net.NetworkCredential]', 'after-read'],
+    ['    $encrypted = ConvertFrom-SecureString', 'before-encrypt'],
+    ['    [void][System.IO.Directory]::CreateDirectory', 'after-encrypt'],
+    ['    $stream = [System.IO.File]::Open', 'before-open'],
+    ['    $stream.Write(', 'before-write']
+  ]) {
+    assert.ok(setupScript.includes(anchor), `Missing diagnostic anchor: ${name}`);
+    assert.equal(setupScript.indexOf(anchor), setupScript.lastIndexOf(anchor),
+      `Ambiguous diagnostic anchor: ${name}`);
+    setupScript = setupScript.replace(anchor, `    ${stage(name)}\n${anchor}`);
+  }
+  await writeFile(join(scratch, 'setup-reader-key.ps1'), setupScript);
   await copyFile(new URL('../read-protected-day.ps1', import.meta.url), join(scratch, 'read-protected-day.ps1'));
   await writeFile(join(scratch, 'setup-fixture.ps1'), `
+    ${stage('fixture-entered')}
     function global:Read-Host {
       param($Prompt, [switch]$AsSecureString)
+      ${stage('mock-entered')}
       ConvertTo-SecureString '${token}' -AsPlainText -Force
     }
     & (Join-Path $PSScriptRoot 'setup-reader-key.ps1')
@@ -125,7 +146,18 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
   const run = (file, args = [], env = cleanEnvironment()) => execute('powershell', [
     '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(scratch, file), ...args
   ], { env, timeout: 20000, maxBuffer: 2097152 });
-  const setup = await run('setup-fixture.ps1');
+  let setup;
+  try {
+    setup = await run('setup-fixture.ps1');
+  } finally {
+    const trace = await readFile(join(scratch, 'setup-stages.log'), 'utf8').catch(() => '');
+    const reached = trace.split(/\r?\n/).filter(name => stages.includes(name));
+    t.diagnostic(`Fictional setup stages: ${reached.join(' -> ') || 'no stage recorded'}`);
+    if (setup) {
+      assert.deepEqual(reached, ['fixture-entered', 'script-entered', 'before-read',
+        'mock-entered', 'after-read', 'before-encrypt', 'after-encrypt', 'before-open', 'before-write']);
+    }
+  }
   assert.equal(setup.stderr, '');
   assert.equal(setup.stdout.includes(token), false);
   const keyPath = join(scratch, '.local/prototype-reader-key.dpapi');
