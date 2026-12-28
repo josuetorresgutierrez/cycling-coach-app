@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-checks:
+    name: Windows tests and build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install hosted dependencies
+        run: npm --prefix hosted-test ci --ignore-scripts --no-audit --no-fund
+      - name: Run prototype tests
+        run: |
+          New-Item -ItemType Directory -Force -Path (Join-Path $env:LOCALAPPDATA 'Temp/opencode') | Out-Null
+          powershell -NoProfile -ExecutionPolicy Bypass -File mobile-prototype/tests/run-tests.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run hosted tests
+        working-directory: hosted-test
+        run: npm test
+      - name: Build and verify production bindings
+        working-directory: hosted-test
+        env:
+          COACH_LOCAL_RECORDS: 'true'
+        run: |
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $config = Get-Content -LiteralPath '.cloudflare/output/v1/workers/default/worker.config.json' -Raw | ConvertFrom-Json
+          $bindings = $config.env.PSObject.Properties.Name
+          if ('DB' -notin $bindings -or 'REAL_DB' -in $bindings -or 'ENABLE_REAL_RECORDS' -in $bindings) {
+            throw 'Unexpected production bindings: expected the fictional database only.'
+          }
