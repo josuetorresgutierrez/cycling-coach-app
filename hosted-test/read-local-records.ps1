@@ -5,9 +5,11 @@ $process = $null
 $started = $false
 try {
     if ($Date -and $Date -notmatch '^\d{4}-\d{2}-\d{2}$') { throw 'Invalid date.' }
+    # Resolve the built-in path commands directly in the reduced environment.
+    Import-Module -Name ($PSHOME + '\Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1') -ErrorAction Stop
     $node = Get-Command node.exe -CommandType Application -ErrorAction Stop
     $info = [System.Diagnostics.ProcessStartInfo]::new()
-    $info.FileName = $node.Source
+    $info.FileName = @($node)[0].Source
     $info.Arguments = '"{0}" {1}' -f (Join-Path $PSScriptRoot 'read-local-records.mjs'), $Date
     $info.WorkingDirectory = $PSScriptRoot
     $info.UseShellExecute = $false

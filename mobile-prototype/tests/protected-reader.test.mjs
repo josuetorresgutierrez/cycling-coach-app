@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFile, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -160,10 +160,7 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
   }
   await writeFile(join(scratch, 'setup-reader-key.ps1'), setupScript);
   await copyFile(new URL('../read-protected-day.ps1', import.meta.url), join(scratch, 'read-protected-day.ps1'));
-  const wrapperStages = ['wrapper-entered', 'before-management-import', 'management-imported',
-    'before-security-import', 'security-imported',
-    'before-utility-import', 'utility-imported',
-    'before-key-file', 'before-key-size-check',
+  const wrapperStages = ['wrapper-entered', 'before-key-file', 'before-key-size-check',
     'before-decrypt', 'after-decrypt',
     'before-node-resolution', 'node-resolved', 'before-node-start', 'node-started', 'node-exited',
     'before-child-output-check', 'before-json', 'json-parsed', 'before-envelope-check',
@@ -239,11 +236,11 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
   let wrapperScript = await readFile(join(scratch, 'read-protected-day.ps1'), 'utf8');
   for (const [anchor, name] of [
     ['    $parsed = [datetime]::MinValue', 'wrapper-entered'],
-    ['    $path = Join-Path', 'before-key-file'],
+    ['    $path =', 'before-key-file'],
     ['    if ((Get-Item -LiteralPath $path).Length', 'before-key-size-check'],
     ['    $secret = ConvertTo-SecureString', 'before-decrypt'],
     ['    $token = [System.Net.NetworkCredential]', 'after-decrypt'],
-    ['    $info.FileName = (Get-Command node.exe', 'before-node-resolution'],
+    ['    $info.FileName =', 'before-node-resolution'],
     ['    $info.Arguments =', 'node-resolved'],
     ['    $started = $process.Start()', 'before-node-start'],
     ['    $stdout = $process.StandardOutput.ReadToEndAsync()', 'node-started'],
@@ -258,32 +255,10 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
     assert.ok(wrapperScript.includes(anchor), `Missing wrapper diagnostic anchor: ${name}`);
     assert.equal(wrapperScript.indexOf(anchor), wrapperScript.lastIndexOf(anchor),
       `Ambiguous wrapper diagnostic anchor: ${name}`);
-    const preload = name === 'wrapper-entered' ? `
-    ${wrapperStage('before-management-import')}
-    Import-Module -Name ($PSHOME + '\\Modules\\Microsoft.PowerShell.Management\\Microsoft.PowerShell.Management.psd1') -ErrorAction Stop
-    ${wrapperStage('management-imported')}
-    ${wrapperStage('before-security-import')}
-    Import-Module -Name ($PSHOME + '\\Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
-    ${wrapperStage('security-imported')}
-    ${wrapperStage('before-utility-import')}
-    Import-Module -Name ($PSHOME + '\\Modules\\Microsoft.PowerShell.Utility\\Microsoft.PowerShell.Utility.psd1') -ErrorAction Stop
-    ${wrapperStage('utility-imported')}` : '';
     const errorCapture = name === 'wrapper-caught' ? captureWrapperError : '';
     const startCapture = name === 'before-node-start' ? captureStartInfo : '';
-    wrapperScript = wrapperScript.replace(anchor, `    ${wrapperStage(name)}${preload}${errorCapture}${startCapture}\n${anchor}`);
+    wrapperScript = wrapperScript.replace(anchor, `    ${wrapperStage(name)}${errorCapture}${startCapture}\n${anchor}`);
   }
-  const wrapperKeyPath = "    $path = Join-Path $PSScriptRoot '.local/prototype-reader-key.dpapi'";
-  assert.ok(wrapperScript.includes(wrapperKeyPath), 'Missing wrapper key path experiment anchor');
-  assert.equal(wrapperScript.indexOf(wrapperKeyPath), wrapperScript.lastIndexOf(wrapperKeyPath),
-    'Ambiguous wrapper key path experiment anchor');
-  wrapperScript = wrapperScript.replace(wrapperKeyPath,
-    "    $path = [System.IO.Path]::Combine($PSScriptRoot, '.local/prototype-reader-key.dpapi')");
-  const wrapperNode = '    $info.FileName = (Get-Command node.exe -CommandType Application -ErrorAction Stop).Source';
-  assert.ok(wrapperScript.includes(wrapperNode), 'Missing wrapper executable experiment anchor');
-  assert.equal(wrapperScript.indexOf(wrapperNode), wrapperScript.lastIndexOf(wrapperNode),
-    'Ambiguous wrapper executable experiment anchor');
-  wrapperScript = wrapperScript.replace(wrapperNode,
-    '    $info.FileName = @(Get-Command node.exe -CommandType Application -ErrorAction Stop)[0].Source');
   await writeFile(join(scratch, 'read-protected-day.ps1'), wrapperScript);
   await writeFile(join(scratch, 'setup-fixture.ps1'), `
     ${stage('fixture-entered')}
@@ -442,10 +417,16 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
     console.log(JSON.stringify(${JSON.stringify({ readOnly: true, imported: false,
       source: PROTOTYPE_ORIGIN, snapshot: snapshot() })}));
   `);
+  const firstBin = join(scratch, 'first-bin'), secondBin = join(scratch, 'second-bin');
+  await mkdir(firstBin); await mkdir(secondBin);
+  await copyFile(process.execPath, join(firstBin, 'node.exe'));
+  await writeFile(join(secondBin, 'node.exe'), 'Unused fictional executable; the first Node must be selected.');
+  const duplicateEnvironment = { ...cleanEnvironment(),
+    PATH: `${firstBin};${secondBin};${process.env.PATH ?? ''}` };
   let result;
   try {
     result = await run('read-protected-day.ps1', ['-Date', date], {
-      ...cleanEnvironment(), LEAK_CHECK: 'fake-parent', COACH_TOKEN: 'wrong-fake-parent',
+      ...duplicateEnvironment, LEAK_CHECK: 'fake-parent', COACH_TOKEN: 'wrong-fake-parent',
       COACH_URL: 'https://do-not-contact.invalid', NODE_OPTIONS: '--no-warnings'
     });
   } finally {
@@ -460,11 +441,18 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
       assert.deepEqual(reached, wrapperStages.slice(0, -1));
       assert.deepEqual(startInfo.map(line => line.split('|')[0]),
         ['node-match-count', 'executable-exists', 'executable-rooted', 'working-directory-exists']);
+      assert.ok(Number(startInfo[0].split('|')[1]) >= 2);
     }
   }
   assert.equal(result.stderr, '');
   assert.equal(JSON.parse(result.stdout).readOnly, true);
   assert.equal(result.stdout.includes(token), false);
+  // Verify the actual production bytes too, with no observability changes.
+  await copyFile(new URL('../read-protected-day.ps1', import.meta.url), join(scratch, 'read-protected-day.ps1'));
+  const unchanged = await run('read-protected-day.ps1', ['-Date', date], duplicateEnvironment);
+  assert.equal(unchanged.stderr, '');
+  assert.equal(unchanged.stdout, result.stdout);
+  await writeFile(join(scratch, 'read-protected-day.ps1'), wrapperScript);
   await assert.rejects(run('read-protected-day.ps1', ['-Date', '2026-02-30']));
   await writeFile(join(scratch, 'read-protected-day.mjs'), `console.log(${JSON.stringify(token)});`);
   await assert.rejects(run('read-protected-day.ps1', ['-Date', date]),

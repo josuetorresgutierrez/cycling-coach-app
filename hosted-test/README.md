@@ -173,5 +173,8 @@ is `powershell -NoProfile -ExecutionPolicy Bypass -File hosted-test/read-local-r
 The wrapper reserves ignored `.local/local-records-key.txt` and supplies it only
 to an isolated Node child environment. No key is created or copied by preparation;
 never display it or use the hosted trial key. No live destination is supported.
+The Windows wrapper loads its built-in path module directly from `$PSHOME` and
+selects the first matching Node application on `PATH`. Its fictional fixture
+also runs the unchanged production script with multiple Node matches.
 Help is offline: `node hosted-test/read-local-records.mjs --help` from the root.
 Offline tests: `node --test tests/local-reader.test.mjs` from `hosted-test`.

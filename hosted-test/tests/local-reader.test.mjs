@@ -114,8 +114,7 @@ test('local reader S3: isolated wrapper fixture passes only its fake key through
     // Instrument only the disposable copy; retain launch selection and the minimal environment.
     const wrapperPath = join(scratch, 'read-local-records.ps1');
     const tracePath = join(scratch, 'wrapper-diagnostic.log');
-    const stages = ['wrapper-entered', 'before-management-import', 'management-imported',
-      'before-node-resolution', 'node-resolved',
+    const stages = ['wrapper-entered', 'before-node-resolution', 'node-resolved',
       'before-arguments', 'arguments-ready', 'before-key-read', 'key-read',
       'before-node-start', 'node-started', 'node-exited', 'wrapper-caught'];
     const trace = value => `[System.IO.File]::AppendAllText([System.IO.Path]::Combine($PSScriptRoot, 'wrapper-diagnostic.log'), (${value} + [Environment]::NewLine))`;
@@ -173,17 +172,8 @@ test('local reader S3: isolated wrapper fixture passes only its fake key through
       assert.equal(wrapper.indexOf(anchor), wrapper.lastIndexOf(anchor),
         `Ambiguous hosted wrapper anchor: ${name}`);
       const extra = name === 'before-node-start' ? startup : name === 'wrapper-caught' ? errorCapture : '';
-      const preload = name === 'wrapper-entered' ? `
-    ${trace("'stage|before-management-import'")}
-    Import-Module -Name ($PSHOME + '\\Modules\\Microsoft.PowerShell.Management\\Microsoft.PowerShell.Management.psd1') -ErrorAction Stop
-    ${trace("'stage|management-imported'")}` : '';
-      wrapper = wrapper.replace(anchor, `    ${trace(`'stage|${name}'`)}${preload}${extra}\n${anchor}`);
+      wrapper = wrapper.replace(anchor, `    ${trace(`'stage|${name}'`)}${extra}\n${anchor}`);
     }
-    const nodeAssignment = '    $info.FileName = $node.Source';
-    assert.ok(wrapper.includes(nodeAssignment), 'Missing hosted executable experiment anchor');
-    assert.equal(wrapper.indexOf(nodeAssignment), wrapper.lastIndexOf(nodeAssignment),
-      'Ambiguous hosted executable experiment anchor');
-    wrapper = wrapper.replace(nodeAssignment, '    $info.FileName = @($node)[0].Source');
     await writeFile(wrapperPath, wrapper);
     const readDiagnostics = async () => {
       const text = await readFile(tracePath, 'utf8').catch(() => '');
@@ -203,10 +193,17 @@ test('local reader S3: isolated wrapper fixture passes only its fake key through
         args: process.argv.slice(2)
       }));
     `);
+    const firstBin = join(scratch, 'first-bin'), secondBin = join(scratch, 'second-bin');
+    await mkdir(firstBin); await mkdir(secondBin);
+    await copyFile(process.execPath, join(firstBin, 'node.exe'));
+    await writeFile(join(secondBin, 'node.exe'), 'Unused fictional executable; the first Node must be selected.');
+    const duplicateEnvironment = { ...cleanEnvironment(),
+      PATH: `${firstBin};${secondBin};${process.env.PATH ?? ''}`,
+      LEAK_CHECK: 'fictional-parent-marker', COACH_HOSTED_TOKEN: 'fictional-do-not-inherit' };
     const result = spawnSync('powershell', [
       '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(scratch, 'read-local-records.ps1'), '-Date', date
     ], { encoding: 'utf8', timeout: 20000,
-      env: { ...cleanEnvironment(), LEAK_CHECK: 'fictional-parent-marker', COACH_HOSTED_TOKEN: 'fictional-do-not-inherit' } });
+      env: duplicateEnvironment });
     const diagnostics = await readDiagnostics();
     for (const line of diagnostics) t.diagnostic(`Fictional hosted wrapper: ${line}`);
     assert.ifError(result.error);
@@ -217,10 +214,19 @@ test('local reader S3: isolated wrapper fixture passes only its fake key through
       stages.slice(0, -1).map(name => `stage|${name}`));
     assert.deepEqual(diagnostics.filter(line => !line.startsWith('stage|')).map(line => line.split('|')[0]),
       ['node-match-count', 'executable-exists', 'executable-rooted', 'working-directory-exists']);
-    // Exercise fresh failure capture without revealing the missing fictional executable path.
+    assert.ok(Number(diagnostics.find(line => line.startsWith('node-match-count|')).split('|')[1]) >= 2);
+    // Also execute the production bytes without any diagnostic instrumentation.
+    await copyFile(new URL('../read-local-records.ps1', import.meta.url), wrapperPath);
+    const unchanged = spawnSync('powershell', [
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', wrapperPath, '-Date', date
+    ], { encoding: 'utf8', timeout: 20000, env: duplicateEnvironment });
+    assert.ifError(unchanged.error);
+    assert.equal(unchanged.status, 0); assert.equal(unchanged.stderr, '');
+    assert.equal(unchanged.stdout, result.stdout);
+    // Trigger a fresh failure through fixture state, never by rewriting launch behavior.
     await writeFile(tracePath, '');
-    await writeFile(wrapperPath, wrapper.replace('    $started = $process.Start()',
-      "    $info.FileName = [System.IO.Path]::Combine($PSScriptRoot, 'missing-fictional-node.exe')\n    $started = $process.Start()"));
+    await writeFile(wrapperPath, wrapper);
+    await rm(join(scratch, '.local/local-records-key.txt'));
     const rejected = spawnSync('powershell', [
       '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', wrapperPath, '-Date', date
     ], { encoding: 'utf8', timeout: 20000, env: cleanEnvironment() });
@@ -229,7 +235,7 @@ test('local reader S3: isolated wrapper fixture passes only its fake key through
     assert.equal(rejected.stderr.replace(/\r\n/g, '\n'), 'Local reader unavailable; no data was written.\n');
     const failure = await readDiagnostics();
     assert.ok(failure.includes('stage|wrapper-caught'));
-    assert.ok(failure.some(line => /^exception\|[0-9]+\|System\.ComponentModel\.Win32Exception\|-?[0-9]+\|2$/.test(line)));
+    assert.ok(failure.some(line => /^exception\|[0-9]+\|System\.IO\.FileNotFoundException\|/.test(line)));
     assert.ok(failure.some(line => line.startsWith('location|')));
     assert.ok(failure.some(line => line.startsWith('frame|')));
   } finally { await rm(scratch, { recursive: true, force: true }); }
