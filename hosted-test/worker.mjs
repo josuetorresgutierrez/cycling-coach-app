@@ -10,13 +10,17 @@ const headers = {
   'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
 };
 const json = (body, status = 200) => Response.json(body, { status, headers });
-async function authorized(request, token) {
+const validToken = value => typeof value === 'string' && /^[A-Za-z0-9_-]{32,128}$/.test(value);
+async function sameCredential(provided, expected) {
   const encode = value => new TextEncoder().encode(value);
-  const [provided, expected] = await Promise.all([
-    crypto.subtle.digest('SHA-256', encode(request.headers.get('Authorization') ?? '')),
-    crypto.subtle.digest('SHA-256', encode(`Bearer ${token}`))
+  const [providedHash, expectedHash] = await Promise.all([
+    crypto.subtle.digest('SHA-256', encode(provided)),
+    crypto.subtle.digest('SHA-256', encode(expected))
   ]);
-  return crypto.subtle.timingSafeEqual(provided, expected);
+  return crypto.subtle.timingSafeEqual(providedHash, expectedHash);
+}
+async function authorized(request, token) {
+  return sameCredential(request.headers.get('Authorization') ?? '', `Bearer ${token}`);
 }
 async function readJson(request) {
   if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
@@ -81,8 +85,15 @@ export default {
         return new Response(response.body, { status: response.status, statusText: response.statusText, headers: merged });
       }
       if (!url.pathname.startsWith('/api/')) fail(404, 'Ruta no disponible.');
-      if (typeof env.COACH_TOKEN !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(env.COACH_TOKEN)) fail(503, 'Prueba no configurada.');
-      if (!await authorized(request, env.COACH_TOKEN)) fail(401, 'Acceso no autorizado.');
+      const real = url.pathname.startsWith('/api/real/');
+      if (real) {
+        if (env.ENABLE_REAL_RECORDS !== 'true') fail(404, 'Ruta no disponible.');
+        if (!env.REAL_DB?.prepare || !validToken(env.REAL_RECORDS_TOKEN) ||
+            (typeof env.COACH_TOKEN === 'string' && await sameCredential(env.REAL_RECORDS_TOKEN, env.COACH_TOKEN))) {
+          fail(503, 'Registro personal no configurado.');
+        }
+      } else if (!validToken(env.COACH_TOKEN)) fail(503, 'Prueba no configurada.');
+      if (!await authorized(request, real ? env.REAL_RECORDS_TOKEN : env.COACH_TOKEN)) fail(401, 'Acceso no autorizado.');
       if (request.method === 'GET' && url.pathname === '/api/approved-plan') {
         const row = await env.DB.prepare('SELECT body, copied_at FROM approved_plan_copy WHERE id=1').first();
         if (!row) fail(503, 'No hay una copia del plan disponible.');
@@ -91,9 +102,6 @@ export default {
           plan: projectApprovedPlan(JSON.parse(row.body))
         });
       }
-      const real = ['/api/real/day', '/api/real/meals', '/api/real/readiness'].includes(url.pathname);
-      if (real && env.ENABLE_REAL_RECORDS !== 'true') fail(404, 'Ruta no disponible.');
-      if (real && !env.REAL_DB?.prepare) fail(503, 'Registro personal no configurado.');
       const store = real ? createStore(env.REAL_DB, undefined, 'real') : createStore(env.DB);
       if (request.method === 'GET' && url.pathname === (real ? '/api/real/day' : '/api/day')) {
         return json(await store.day(url.searchParams.get('date') ?? canaryDay(new Date())));

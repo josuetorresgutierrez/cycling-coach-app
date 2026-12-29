@@ -128,9 +128,15 @@ Malformed or missing confirmations retain the pending entry for safe retry.
 ## Local-only real-record service preparation
 
 The prepared `/api/real/day`, `/api/real/meals` and `/api/real/readiness` routes
-are disabled unless `ENABLE_REAL_RECORDS` is exactly `true` and a separate
-`REAL_DB` binding is present. They reuse the existing authentication, origin,
-validation and transactional retry rules. There is no plan-write route.
+are disabled unless `ENABLE_REAL_RECORDS` is exactly `true`. They require a separate
+`REAL_DB` binding and a dedicated `REAL_RECORDS_TOKEN` containing 32–128 letters,
+digits, underscores or hyphens. A missing or invalid dedicated binding, or one
+equal to the simulator key, returns 503; an incorrect or missing bearer returns
+401 when the real service is configured. Both fail before request parsing or
+storage access; there is no fallback to
+`COACH_TOKEN`. Real APIs accept only their dedicated key, while the simulator and
+approved-plan API retain `COACH_TOKEN`. Origin checks, validation, no-store
+responses and transactional retry rules are unchanged. There is no plan-write route.
 
 The committed configuration adds those bindings **only** in development and
 only when the explicit local opt-in `COACH_LOCAL_RECORDS=true` is set. Default
@@ -172,7 +178,8 @@ After separate authorization and fictional local setup, the approval-gated comma
 is `powershell -NoProfile -ExecutionPolicy Bypass -File hosted-test/read-local-records.ps1 -Date YYYY-MM-DD`.
 The wrapper reserves ignored `.local/local-records-key.txt` and supplies it only
 to an isolated Node child environment. No key is created or copied by preparation;
-never display it or use the hosted trial key. No live destination is supported.
+never display it or use the hosted trial key. Its value must match the dedicated
+local `REAL_RECORDS_TOKEN`, not `COACH_TOKEN`. No live destination is supported.
 The Windows wrapper loads its built-in path module directly from `$PSHOME` and
 selects the first matching Node application on `PATH`. Its fictional fixture
 also runs the unchanged production script with multiple Node matches.
