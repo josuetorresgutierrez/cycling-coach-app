@@ -160,7 +160,8 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
   }
   await writeFile(join(scratch, 'setup-reader-key.ps1'), setupScript);
   await copyFile(new URL('../read-protected-day.ps1', import.meta.url), join(scratch, 'read-protected-day.ps1'));
-  const wrapperStages = ['wrapper-entered', 'before-key-file', 'before-key-size-check',
+  const wrapperStages = ['wrapper-entered', 'before-management-import', 'management-imported',
+    'before-key-file', 'before-key-size-check',
     'before-decrypt', 'after-decrypt',
     'before-node-resolution', 'node-resolved', 'before-node-start', 'node-started', 'node-exited',
     'before-child-output-check', 'before-json', 'json-parsed', 'before-envelope-check',
@@ -188,7 +189,11 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
     assert.ok(wrapperScript.includes(anchor), `Missing wrapper diagnostic anchor: ${name}`);
     assert.equal(wrapperScript.indexOf(anchor), wrapperScript.lastIndexOf(anchor),
       `Ambiguous wrapper diagnostic anchor: ${name}`);
-    wrapperScript = wrapperScript.replace(anchor, `    ${wrapperStage(name)}\n${anchor}`);
+    const preload = name === 'wrapper-entered' ? `
+    ${wrapperStage('before-management-import')}
+    Import-Module -Name ($PSHOME + '\\Modules\\Microsoft.PowerShell.Management\\Microsoft.PowerShell.Management.psd1') -ErrorAction Stop
+    ${wrapperStage('management-imported')}` : '';
+    wrapperScript = wrapperScript.replace(anchor, `    ${wrapperStage(name)}${preload}\n${anchor}`);
   }
   const wrapperKeyPath = "    $path = Join-Path $PSScriptRoot '.local/prototype-reader-key.dpapi'";
   assert.ok(wrapperScript.includes(wrapperKeyPath), 'Missing wrapper key path experiment anchor');
