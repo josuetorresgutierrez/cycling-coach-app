@@ -43,8 +43,16 @@ jobs:
           npm run build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          $config = Get-Content -LiteralPath '.cloudflare/output/v1/workers/default/worker.config.json' -Raw | ConvertFrom-Json
+          $config = Get-Content -LiteralPath 'fictional-service/.cloudflare/output/v1/workers/default/worker.config.json' -Raw | ConvertFrom-Json
           $bindings = $config.env.PSObject.Properties.Name
-          if ('DB' -notin $bindings -or 'REAL_DB' -in $bindings -or 'ENABLE_REAL_RECORDS' -in $bindings) {
+          if ('DB' -notin $bindings -or 'REAL_DB' -in $bindings -or 'REAL_RECORDS_TOKEN' -in $bindings -or 'ENABLE_REAL_RECORDS' -in $bindings) {
             throw 'Unexpected production bindings: expected the fictional database only.'
+          }
+
+          npm run build:real
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $realConfig = Get-Content -LiteralPath 'real-service/.cloudflare/output/v1/workers/default/worker.config.json' -Raw | ConvertFrom-Json
+          $realBindings = $realConfig.env.PSObject.Properties.Name
+          foreach ($name in @('DB', 'COACH_TOKEN', 'REAL_DB', 'REAL_RECORDS_DB', 'REAL_RECORDS_TOKEN', 'ENABLE_REAL_RECORDS')) {
+            if ($name -in $realBindings) { throw 'Independent production service must remain unconfigured.' }
           }
