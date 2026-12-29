@@ -190,6 +190,12 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
       `Ambiguous wrapper diagnostic anchor: ${name}`);
     wrapperScript = wrapperScript.replace(anchor, `    ${wrapperStage(name)}\n${anchor}`);
   }
+  const wrapperKeyPath = "    $path = Join-Path $PSScriptRoot '.local/prototype-reader-key.dpapi'";
+  assert.ok(wrapperScript.includes(wrapperKeyPath), 'Missing wrapper key path experiment anchor');
+  assert.equal(wrapperScript.indexOf(wrapperKeyPath), wrapperScript.lastIndexOf(wrapperKeyPath),
+    'Ambiguous wrapper key path experiment anchor');
+  wrapperScript = wrapperScript.replace(wrapperKeyPath,
+    "    $path = [System.IO.Path]::Combine($PSScriptRoot, '.local/prototype-reader-key.dpapi')");
   await writeFile(join(scratch, 'read-protected-day.ps1'), wrapperScript);
   await writeFile(join(scratch, 'setup-fixture.ps1'), `
     ${stage('fixture-entered')}
