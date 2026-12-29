@@ -168,6 +168,29 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
     'before-child-output-check', 'before-json', 'json-parsed', 'before-envelope-check',
     'envelope-validated', 'wrapper-caught'];
   const wrapperStage = name => traceStatement('wrapper-stages.log', name);
+  const captureStartInfo = `
+    try {
+      $diagnosticMatches = @(Get-Command node.exe -CommandType Application -ErrorAction Stop).Count
+      [System.IO.File]::WriteAllLines([System.IO.Path]::Combine($PSScriptRoot, 'wrapper-start.log'), [string[]]@(
+        ('node-match-count|' + $diagnosticMatches),
+        ('executable-exists|' + [System.IO.File]::Exists($info.FileName)),
+        ('executable-rooted|' + [System.IO.Path]::IsPathRooted($info.FileName)),
+        ('working-directory-exists|' + [System.IO.Directory]::Exists($info.WorkingDirectory))
+      ))
+    } catch {
+      try {
+        [System.IO.File]::WriteAllText([System.IO.Path]::Combine($PSScriptRoot, 'wrapper-start.log'), 'capture-unavailable')
+      } catch {}
+    }`;
+  const readStartInfo = async () => {
+    const text = await readFile(join(scratch, 'wrapper-start.log'), 'utf8').catch(() => '');
+    assert.equal(text.includes(token), false, 'Startup diagnostic must not contain the fictional key');
+    const lines = text.split(/\r?\n/).filter(Boolean);
+    for (const line of lines) {
+      assert.match(line, /^(?:node-match-count\|[0-9]+|(?:executable-exists|executable-rooted|working-directory-exists)\|(?:True|False)|capture-unavailable)$/);
+    }
+    return lines;
+  };
   // Capture exception metadata and every available frame, never messages or source paths.
   const captureWrapperError = `
     $diagnosticError = $_
@@ -242,7 +265,8 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
     Import-Module -Name ($PSHOME + '\\Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
     ${wrapperStage('security-imported')}` : '';
     const errorCapture = name === 'wrapper-caught' ? captureWrapperError : '';
-    wrapperScript = wrapperScript.replace(anchor, `    ${wrapperStage(name)}${preload}${errorCapture}\n${anchor}`);
+    const startCapture = name === 'before-node-start' ? captureStartInfo : '';
+    wrapperScript = wrapperScript.replace(anchor, `    ${wrapperStage(name)}${preload}${errorCapture}${startCapture}\n${anchor}`);
   }
   const wrapperKeyPath = "    $path = Join-Path $PSScriptRoot '.local/prototype-reader-key.dpapi'";
   assert.ok(wrapperScript.includes(wrapperKeyPath), 'Missing wrapper key path experiment anchor');
@@ -419,8 +443,14 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
     const reached = timeline.map(entry => entry.stage);
     t.diagnostic(`Fictional wrapper stages: ${reached.join(' -> ') || 'no stage recorded'}`);
     t.diagnostic(`Fictional wrapper timeline: ${JSON.stringify(timeline)}`);
+    const startInfo = await readStartInfo();
+    for (const line of startInfo) t.diagnostic(`Fictional wrapper startup: ${line}`);
     for (const line of await readWrapperError()) t.diagnostic(`Fictional wrapper error: ${line}`);
-    if (result) assert.deepEqual(reached, wrapperStages.slice(0, -1));
+    if (result) {
+      assert.deepEqual(reached, wrapperStages.slice(0, -1));
+      assert.deepEqual(startInfo.map(line => line.split('|')[0]),
+        ['node-match-count', 'executable-exists', 'executable-rooted', 'working-directory-exists']);
+    }
   }
   assert.equal(result.stderr, '');
   assert.equal(JSON.parse(result.stdout).readOnly, true);
