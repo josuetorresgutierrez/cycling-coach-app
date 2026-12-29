@@ -162,6 +162,7 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
   await copyFile(new URL('../read-protected-day.ps1', import.meta.url), join(scratch, 'read-protected-day.ps1'));
   const wrapperStages = ['wrapper-entered', 'before-management-import', 'management-imported',
     'before-security-import', 'security-imported',
+    'before-utility-import', 'utility-imported',
     'before-key-file', 'before-key-size-check',
     'before-decrypt', 'after-decrypt',
     'before-node-resolution', 'node-resolved', 'before-node-start', 'node-started', 'node-exited',
@@ -263,7 +264,10 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
     ${wrapperStage('management-imported')}
     ${wrapperStage('before-security-import')}
     Import-Module -Name ($PSHOME + '\\Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
-    ${wrapperStage('security-imported')}` : '';
+    ${wrapperStage('security-imported')}
+    ${wrapperStage('before-utility-import')}
+    Import-Module -Name ($PSHOME + '\\Modules\\Microsoft.PowerShell.Utility\\Microsoft.PowerShell.Utility.psd1') -ErrorAction Stop
+    ${wrapperStage('utility-imported')}` : '';
     const errorCapture = name === 'wrapper-caught' ? captureWrapperError : '';
     const startCapture = name === 'before-node-start' ? captureStartInfo : '';
     wrapperScript = wrapperScript.replace(anchor, `    ${wrapperStage(name)}${preload}${errorCapture}${startCapture}\n${anchor}`);
