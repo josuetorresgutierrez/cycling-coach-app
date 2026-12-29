@@ -160,7 +160,8 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
   }
   await writeFile(join(scratch, 'setup-reader-key.ps1'), setupScript);
   await copyFile(new URL('../read-protected-day.ps1', import.meta.url), join(scratch, 'read-protected-day.ps1'));
-  const wrapperStages = ['wrapper-entered', 'before-key-file', 'before-decrypt', 'after-decrypt',
+  const wrapperStages = ['wrapper-entered', 'before-key-file', 'before-key-size-check',
+    'before-decrypt', 'after-decrypt',
     'before-node-resolution', 'node-resolved', 'before-node-start', 'node-started', 'node-exited',
     'before-child-output-check', 'before-json', 'json-parsed', 'before-envelope-check',
     'envelope-validated', 'wrapper-caught'];
@@ -169,6 +170,7 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
   for (const [anchor, name] of [
     ['    $parsed = [datetime]::MinValue', 'wrapper-entered'],
     ['    $path = Join-Path', 'before-key-file'],
+    ['    if ((Get-Item -LiteralPath $path).Length', 'before-key-size-check'],
     ['    $secret = ConvertTo-SecureString', 'before-decrypt'],
     ['    $token = [System.Net.NetworkCredential]', 'after-decrypt'],
     ['    $info.FileName = (Get-Command node.exe', 'before-node-resolution'],
