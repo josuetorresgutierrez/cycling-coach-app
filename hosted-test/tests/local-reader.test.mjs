@@ -174,6 +174,11 @@ test('local reader S3: isolated wrapper fixture passes only its fake key through
       const extra = name === 'before-node-start' ? startup : name === 'wrapper-caught' ? errorCapture : '';
       wrapper = wrapper.replace(anchor, `    ${trace(`'stage|${name}'`)}${extra}\n${anchor}`);
     }
+    const nodeAssignment = '    $info.FileName = $node.Source';
+    assert.ok(wrapper.includes(nodeAssignment), 'Missing hosted executable experiment anchor');
+    assert.equal(wrapper.indexOf(nodeAssignment), wrapper.lastIndexOf(nodeAssignment),
+      'Ambiguous hosted executable experiment anchor');
+    wrapper = wrapper.replace(nodeAssignment, '    $info.FileName = @($node)[0].Source');
     await writeFile(wrapperPath, wrapper);
     const readDiagnostics = async () => {
       const text = await readFile(tracePath, 'utf8').catch(() => '');
