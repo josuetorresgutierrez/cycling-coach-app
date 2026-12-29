@@ -12,15 +12,18 @@ import { setupRealClient } from './real-client-harness.mjs';
 
 const origin = 'http://127.0.0.1:8789';
 const token = randomBytes(32).toString('hex');
+const realToken = randomBytes(32).toString('hex');
 let scratch, mf, db, realDb;
-const options = ({ flag = 'true', binding = true } = {}) => convertV4MiniflareOptions({
+const options = ({ flag = 'true', binding = true, realKey = realToken } = {}) => convertV4MiniflareOptions({
   modules: ['worker.mjs', 'domain.mjs', 'store.mjs', 'approved-plan.mjs', 'plan-page.mjs', 'real-page.mjs'].map(path => ({
     type: 'ESModule', path, contents: readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
   })),
   compatibilityDate: '2026-12-26',
   rootPath: fileURLToPath(new URL('../', import.meta.url)),
   modulesRoot: fileURLToPath(new URL('../', import.meta.url)),
-  bindings: { COACH_TOKEN: token, APP_ORIGIN: origin, ...(flag === null ? {} : { ENABLE_REAL_RECORDS: flag }) },
+  bindings: { COACH_TOKEN: token, APP_ORIGIN: origin,
+    ...(realKey === null ? {} : { REAL_RECORDS_TOKEN: realKey }),
+    ...(flag === null ? {} : { ENABLE_REAL_RECORDS: flag }) },
   d1Databases: { DB: 'fictional-test-db', ...(binding ? { REAL_DB: 'local-real-test-db' } : {}) },
   resourcePersistencePath: join(scratch, 'state'),
   assets: {
@@ -29,7 +32,8 @@ const options = ({ flag = 'true', binding = true } = {}) => convertV4MiniflareOp
   }
 });
 const call = (path, { body, rawBody, headers = {}, ...rest } = {}) => mf.dispatchFetch(origin + path, {
-  headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers },
+  headers: { Authorization: `Bearer ${path.startsWith('/api/real/') ? realToken : token}`,
+    ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers },
   ...(rawBody !== undefined ? { method: 'POST', body: rawBody } : body ? { method: 'POST', body: JSON.stringify(body) } : {}), ...rest
 });
 const day = '2026-12-26';
@@ -106,6 +110,74 @@ test('real S2/S4: auth, origin and validation rejections leave both stores untou
   assert.equal((await call('/api/real/meals', { body: { ...meal(), table: 'records' } })).status, 400);
   assert.equal((await realDb.prepare('SELECT count(*) AS n FROM real_records').first()).n, 0);
   assert.equal((await db.prepare('SELECT count(*) AS n FROM records').first()).n, 0);
+});
+test('real access: credentials cannot cross namespaces or expose the approved plan', async () => {
+  for (const [paths, credential] of [
+    [['/api/real/day', '/api/real/meals', '/api/real/readiness'], token],
+    [['/api/day', '/api/changes', '/api/meals', '/api/readiness', '/api/approved-plan'], realToken]
+  ]) {
+    for (const path of paths) {
+      for (const method of ['GET', 'POST']) {
+        const response = await call(path, { method, rawBody: method === 'POST' ? '{' : undefined,
+          headers: { Authorization: `Bearer ${credential}`, 'Content-Type': 'application/json' } });
+        assert.equal(response.status, 401);
+        assert.match(response.headers.get('cache-control'), /no-store/);
+        const text = await response.text();
+        assert.equal(text.includes(token), false); assert.equal(text.includes(realToken), false);
+      }
+    }
+  }
+  for (const [database, table] of [[db, 'records'], [db, 'context'], [db, 'approved_plan_copy'], [realDb, 'real_records']]) {
+    assert.equal((await database.prepare(`SELECT count(*) AS n FROM ${table}`).first()).n, 0);
+  }
+});
+test('real access: missing, malformed and reused credentials fail before parsing or persistence', async () => {
+  for (const realKey of [null, '', 'short', 'invalid fake key with spaces'.repeat(2), token]) {
+    await configure({ realKey });
+    for (const path of ['/api/real/day', '/api/real/meals', '/api/real/readiness']) {
+      for (const credential of [token, realToken]) {
+        const response = await call(path, { rawBody: path.endsWith('/day') ? undefined : '{',
+          headers: { Authorization: `Bearer ${credential}`, 'Content-Type': 'application/json' } });
+        assert.equal(response.status, 503);
+        assert.match(response.headers.get('cache-control'), /no-store/);
+        assert.deepEqual(await response.json(), { error: 'Registro personal no configurado.' });
+      }
+    }
+    assert.equal((await realDb.prepare('SELECT count(*) AS n FROM real_records').first()).n, 0);
+    assert.equal((await db.prepare('SELECT count(*) AS n FROM records').first()).n, 0);
+    assert.equal((await db.prepare('SELECT count(*) AS n FROM context').first()).n, 0);
+    // The existing fictional credential still serves its own APIs.
+    assert.equal((await call('/api/changes')).status, 200);
+  }
+});
+test('real access: rejected credentials preserve seeded records and sequences', async () => {
+  await call('/api/meals', { body: meal('seed-fictional') });
+  await call('/api/real/meals', { body: meal('seed-real') });
+  const snapshot = async () => JSON.stringify(await Promise.all([
+    [db, 'records'], [db, 'context'], [db, 'approved_plan_copy'], [db, 'sqlite_sequence'],
+    [realDb, 'real_records'], [realDb, 'sqlite_sequence']
+  ].map(async ([database, table]) =>
+    (await database.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()).results)));
+  const before = await snapshot();
+  for (const [path, credential] of [
+    ['/api/meals', realToken], ['/api/readiness', realToken],
+    ['/api/real/meals', token], ['/api/real/readiness', token]
+  ]) {
+    const response = await call(path, { rawBody: '{',
+      headers: { Authorization: `Bearer ${credential}`, 'Content-Type': 'application/json' } });
+    assert.equal(response.status, 401);
+    assert.deepEqual(await response.json(), { error: 'Acceso no autorizado.' });
+    assert.equal(await snapshot(), before);
+  }
+  for (const realKey of [null, '', token]) {
+    await configure({ realKey });
+    for (const path of ['/api/real/meals', '/api/real/readiness']) {
+      const response = await call(path, { rawBody: '{',
+        headers: { 'Content-Type': 'application/json' } });
+      assert.equal(response.status, 503);
+      assert.equal(await snapshot(), before);
+    }
+  }
 });
 test('real S2/S4: concurrent replay, conflicts, rollback and restart preserve durable identity', async () => {
   const responses = await Promise.all(Array.from({ length: 8 }, () => call('/api/real/meals', { body: meal() })));
@@ -195,7 +267,7 @@ test('local reader: actual local Worker records validate without importing or ch
   const fictionalBefore = (await db.prepare('SELECT * FROM records ORDER BY seq').all()).results;
   const contextBefore = (await db.prepare('SELECT * FROM context ORDER BY id').all()).results;
   const result = await readLocalRecords({
-    date: day, token, fetchImpl: (url, options) => mf.dispatchFetch(url.href, options)
+    date: day, token: realToken, fetchImpl: (url, options) => mf.dispatchFetch(url.href, options)
   });
   assert.equal(result.preparationOnly, true);
   assert.equal(result.readOnly, true); assert.equal(result.imported, false);
@@ -217,7 +289,7 @@ test('real client S2/S4: lost acknowledgements retain exact queued bytes and ret
     }
     return response;
   });
-  app.get('token').value = token;
+  app.get('token').value = realToken;
   await app.submit('login');
   assert.equal(app.get('workspace').hidden, false);
   app.get('date').value = day;
@@ -250,5 +322,6 @@ test('real client S2/S4: lost acknowledgements retain exact queued bytes and ret
   assert.equal((await db.prepare('SELECT count(*) AS n FROM context').first()).n, 0);
   app.get('logout').events.click();
   assert.equal(app.get('workspace').hidden, true);
+  assert.equal(JSON.stringify([...app.values]).includes(realToken), false);
   assert.equal(JSON.stringify([...app.values]).includes(token), false);
 });

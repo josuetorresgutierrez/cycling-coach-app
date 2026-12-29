@@ -83,6 +83,7 @@ test('plan S3: page renders text only, clears keys/content and never keeps stale
   assert.equal(get('plan-key').value, '');
   assert.equal(get('plan-content').hidden, false);
   assert.match(get('plan-title').textContent, /incompleto/);
+  assert.match(get('plan-status').textContent, /Sin pautas de nutrición y recuperación vigentes\./);
   assert.match(get('plan-sessions').children[0].textContent, /<img src=x onerror=alert\(1\)>/);
   allowed = false;
   await submit();
