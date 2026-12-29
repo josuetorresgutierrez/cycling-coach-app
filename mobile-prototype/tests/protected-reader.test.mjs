@@ -274,6 +274,12 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
     'Ambiguous wrapper key path experiment anchor');
   wrapperScript = wrapperScript.replace(wrapperKeyPath,
     "    $path = [System.IO.Path]::Combine($PSScriptRoot, '.local/prototype-reader-key.dpapi')");
+  const wrapperNode = '    $info.FileName = (Get-Command node.exe -CommandType Application -ErrorAction Stop).Source';
+  assert.ok(wrapperScript.includes(wrapperNode), 'Missing wrapper executable experiment anchor');
+  assert.equal(wrapperScript.indexOf(wrapperNode), wrapperScript.lastIndexOf(wrapperNode),
+    'Ambiguous wrapper executable experiment anchor');
+  wrapperScript = wrapperScript.replace(wrapperNode,
+    '    $info.FileName = @(Get-Command node.exe -CommandType Application -ErrorAction Stop)[0].Source');
   await writeFile(join(scratch, 'read-protected-day.ps1'), wrapperScript);
   await writeFile(join(scratch, 'setup-fixture.ps1'), `
     ${stage('fixture-entered')}
