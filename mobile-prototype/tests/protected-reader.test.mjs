@@ -161,6 +161,7 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
   await writeFile(join(scratch, 'setup-reader-key.ps1'), setupScript);
   await copyFile(new URL('../read-protected-day.ps1', import.meta.url), join(scratch, 'read-protected-day.ps1'));
   const wrapperStages = ['wrapper-entered', 'before-management-import', 'management-imported',
+    'before-security-import', 'security-imported',
     'before-key-file', 'before-key-size-check',
     'before-decrypt', 'after-decrypt',
     'before-node-resolution', 'node-resolved', 'before-node-start', 'node-started', 'node-exited',
@@ -192,7 +193,10 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
     const preload = name === 'wrapper-entered' ? `
     ${wrapperStage('before-management-import')}
     Import-Module -Name ($PSHOME + '\\Modules\\Microsoft.PowerShell.Management\\Microsoft.PowerShell.Management.psd1') -ErrorAction Stop
-    ${wrapperStage('management-imported')}` : '';
+    ${wrapperStage('management-imported')}
+    ${wrapperStage('before-security-import')}
+    Import-Module -Name ($PSHOME + '\\Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
+    ${wrapperStage('security-imported')}` : '';
     wrapperScript = wrapperScript.replace(anchor, `    ${wrapperStage(name)}${preload}\n${anchor}`);
   }
   const wrapperKeyPath = "    $path = Join-Path $PSScriptRoot '.local/prototype-reader-key.dpapi'";
