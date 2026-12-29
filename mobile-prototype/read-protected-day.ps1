@@ -10,13 +10,17 @@ try {
     if ($Date -notmatch '^\d{4}-\d{2}-\d{2}$' -or -not [datetime]::TryParseExact(
         $Date, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture,
         [Globalization.DateTimeStyles]::None, [ref]$parsed)) { throw 'Invalid date.' }
-    $path = Join-Path $PSScriptRoot '.local/prototype-reader-key.dpapi'
+    # Resolve built-in modules directly instead of relying on ambient discovery.
+    Import-Module -Name ($PSHOME + '\Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1') -ErrorAction Stop
+    Import-Module -Name ($PSHOME + '\Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
+    Import-Module -Name ($PSHOME + '\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1') -ErrorAction Stop
+    $path = [System.IO.Path]::Combine($PSScriptRoot, '.local/prototype-reader-key.dpapi')
     if ((Get-Item -LiteralPath $path).Length -gt 16384) { throw 'Invalid protected key.' }
     $secret = ConvertTo-SecureString -String ([System.IO.File]::ReadAllText($path).Trim())
     $token = [System.Net.NetworkCredential]::new('', $secret).Password
     if ($token -cnotmatch '^[A-Za-z0-9_-]{32,128}$') { throw 'Invalid key.' }
     $info = [System.Diagnostics.ProcessStartInfo]::new()
-    $info.FileName = (Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+    $info.FileName = @(Get-Command node.exe -CommandType Application -ErrorAction Stop)[0].Source
     $info.Arguments = '"{0}" {1}' -f (Join-Path $PSScriptRoot 'read-protected-day.mjs'), $Date
     $info.WorkingDirectory = $PSScriptRoot
     $info.UseShellExecute = $false

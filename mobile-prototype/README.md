@@ -136,8 +136,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\mobile-prototype\tests\run
 
 The test runner uses disposable external synthetic databases and cleans only
 its own scratch directory. It does not run the root structural test, which
-reads private athlete records. No existing command/helper is modified, so
-base-versus-change differential checks are inapplicable to this new prototype.
+reads private athlete records. Windows reader tests use fictional keys, exercise
+multiple Node matches on `PATH`, and run unchanged copies of the production wrapper.
+The wrapper loads its built-in modules directly from `$PSHOME` and selects the
+first matching Node application instead of combining executable paths.
 
 Stop with Ctrl+C and clear the clipboard after entering the key. To stop using
 the prototype, leave the server stopped; original records and plans are
