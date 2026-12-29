@@ -168,6 +168,50 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
     'before-child-output-check', 'before-json', 'json-parsed', 'before-envelope-check',
     'envelope-validated', 'wrapper-caught'];
   const wrapperStage = name => traceStatement('wrapper-stages.log', name);
+  // Capture exception metadata and every available frame, never messages or source paths.
+  const captureWrapperError = `
+    $diagnosticError = $_
+    try {
+      $diagnosticLines = [System.Collections.Generic.List[string]]::new()
+      $diagnosticLines.Add(('location|' + $diagnosticError.InvocationInfo.ScriptLineNumber + '|' + $diagnosticError.InvocationInfo.OffsetInLine))
+      $diagnosticException = $diagnosticError.Exception
+      $diagnosticDepth = 0
+      while ($null -ne $diagnosticException) {
+        $diagnosticType = [regex]::Replace($diagnosticException.GetType().FullName, '[^A-Za-z0-9_.+<>:]', '_')
+        $diagnosticNative = 'none'
+        if ($diagnosticException -is [System.ComponentModel.Win32Exception]) {
+          $diagnosticNative = [string]$diagnosticException.NativeErrorCode
+        }
+        $diagnosticLines.Add(('exception|' + $diagnosticDepth + '|' + $diagnosticType + '|' + $diagnosticException.HResult + '|' + $diagnosticNative))
+        $diagnosticTrace = [System.Diagnostics.StackTrace]::new($diagnosticException, $false)
+        $diagnosticIndex = 0
+        foreach ($diagnosticFrame in $diagnosticTrace.GetFrames()) {
+          $diagnosticMethod = $diagnosticFrame.GetMethod()
+          $diagnosticSymbol = 'unknown'
+          if ($null -ne $diagnosticMethod) {
+            $diagnosticSymbol = [regex]::Replace(($diagnosticMethod.DeclaringType.FullName + '::' + $diagnosticMethod.Name), '[^A-Za-z0-9_.+<>:]', '_')
+          }
+          $diagnosticLines.Add(('frame|' + $diagnosticDepth + '|' + $diagnosticIndex + '|' + $diagnosticSymbol))
+          $diagnosticIndex++
+        }
+        $diagnosticException = $diagnosticException.InnerException
+        $diagnosticDepth++
+      }
+      [System.IO.File]::WriteAllLines([System.IO.Path]::Combine($PSScriptRoot, 'wrapper-error.log'), $diagnosticLines)
+    } catch {
+      try {
+        [System.IO.File]::WriteAllText([System.IO.Path]::Combine($PSScriptRoot, 'wrapper-error.log'), 'capture-unavailable')
+      } catch {}
+    }`;
+  const readWrapperError = async () => {
+    const text = await readFile(join(scratch, 'wrapper-error.log'), 'utf8').catch(() => '');
+    assert.equal(text.includes(token), false, 'Diagnostic must not contain the fictional key');
+    const lines = text.split(/\r?\n/).filter(Boolean);
+    for (const line of lines) {
+      assert.match(line, /^(?:location\|[0-9]+\|[0-9]+|exception\|[0-9]+\|[A-Za-z0-9_.+<>:]+\|-?[0-9]+\|(?:none|-?[0-9]+)|frame\|[0-9]+\|[0-9]+\|[A-Za-z0-9_.+<>:]+|capture-unavailable)$/);
+    }
+    return lines;
+  };
   let wrapperScript = await readFile(join(scratch, 'read-protected-day.ps1'), 'utf8');
   for (const [anchor, name] of [
     ['    $parsed = [datetime]::MinValue', 'wrapper-entered'],
@@ -197,7 +241,8 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
     ${wrapperStage('before-security-import')}
     Import-Module -Name ($PSHOME + '\\Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
     ${wrapperStage('security-imported')}` : '';
-    wrapperScript = wrapperScript.replace(anchor, `    ${wrapperStage(name)}${preload}\n${anchor}`);
+    const errorCapture = name === 'wrapper-caught' ? captureWrapperError : '';
+    wrapperScript = wrapperScript.replace(anchor, `    ${wrapperStage(name)}${preload}${errorCapture}\n${anchor}`);
   }
   const wrapperKeyPath = "    $path = Join-Path $PSScriptRoot '.local/prototype-reader-key.dpapi'";
   assert.ok(wrapperScript.includes(wrapperKeyPath), 'Missing wrapper key path experiment anchor');
@@ -374,6 +419,7 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
     const reached = timeline.map(entry => entry.stage);
     t.diagnostic(`Fictional wrapper stages: ${reached.join(' -> ') || 'no stage recorded'}`);
     t.diagnostic(`Fictional wrapper timeline: ${JSON.stringify(timeline)}`);
+    for (const line of await readWrapperError()) t.diagnostic(`Fictional wrapper error: ${line}`);
     if (result) assert.deepEqual(reached, wrapperStages.slice(0, -1));
   }
   assert.equal(result.stderr, '');
@@ -384,8 +430,13 @@ test('protected reader: setup and wrapper protect a fake key without ambient env
   await assert.rejects(run('read-protected-day.ps1', ['-Date', date]),
     error => error.code === 1 && error.stdout === '' && !error.stderr.includes(token));
   await writeFile(keyPath, 'invalid fake encrypted value');
+  await writeFile(join(scratch, 'wrapper-error.log'), '');
   await assert.rejects(run('read-protected-day.ps1', ['-Date', date]),
     error => error.code === 1 && error.stdout === '' && !error.stderr.includes(token));
+  const errorTrace = await readWrapperError();
+  assert.ok(errorTrace.some(line => line.startsWith('location|')));
+  assert.ok(errorTrace.some(line => line.startsWith('exception|0|')));
+  assert.ok(errorTrace.some(line => line.startsWith('frame|')));
 });
 
 test('protected reader: agent grants only the wrapper, keeps shell denial and protects local key paths', () => {
