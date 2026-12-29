@@ -114,7 +114,8 @@ test('local reader S3: isolated wrapper fixture passes only its fake key through
     // Instrument only the disposable copy; retain launch selection and the minimal environment.
     const wrapperPath = join(scratch, 'read-local-records.ps1');
     const tracePath = join(scratch, 'wrapper-diagnostic.log');
-    const stages = ['wrapper-entered', 'before-node-resolution', 'node-resolved',
+    const stages = ['wrapper-entered', 'before-management-import', 'management-imported',
+      'before-node-resolution', 'node-resolved',
       'before-arguments', 'arguments-ready', 'before-key-read', 'key-read',
       'before-node-start', 'node-started', 'node-exited', 'wrapper-caught'];
     const trace = value => `[System.IO.File]::AppendAllText([System.IO.Path]::Combine($PSScriptRoot, 'wrapper-diagnostic.log'), (${value} + [Environment]::NewLine))`;
@@ -172,7 +173,11 @@ test('local reader S3: isolated wrapper fixture passes only its fake key through
       assert.equal(wrapper.indexOf(anchor), wrapper.lastIndexOf(anchor),
         `Ambiguous hosted wrapper anchor: ${name}`);
       const extra = name === 'before-node-start' ? startup : name === 'wrapper-caught' ? errorCapture : '';
-      wrapper = wrapper.replace(anchor, `    ${trace(`'stage|${name}'`)}${extra}\n${anchor}`);
+      const preload = name === 'wrapper-entered' ? `
+    ${trace("'stage|before-management-import'")}
+    Import-Module -Name ($PSHOME + '\\Modules\\Microsoft.PowerShell.Management\\Microsoft.PowerShell.Management.psd1') -ErrorAction Stop
+    ${trace("'stage|management-imported'")}` : '';
+      wrapper = wrapper.replace(anchor, `    ${trace(`'stage|${name}'`)}${preload}${extra}\n${anchor}`);
     }
     const nodeAssignment = '    $info.FileName = $node.Source';
     assert.ok(wrapper.includes(nodeAssignment), 'Missing hosted executable experiment anchor');
