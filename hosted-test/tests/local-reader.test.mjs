@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
@@ -111,6 +111,90 @@ test('local reader S3: isolated wrapper fixture passes only its fake key through
   try {
     await mkdir(join(scratch, '.local'));
     await copyFile(new URL('../read-local-records.ps1', import.meta.url), join(scratch, 'read-local-records.ps1'));
+    // Instrument only the disposable copy; retain launch selection and the minimal environment.
+    const wrapperPath = join(scratch, 'read-local-records.ps1');
+    const tracePath = join(scratch, 'wrapper-diagnostic.log');
+    const stages = ['wrapper-entered', 'before-management-import', 'management-imported',
+      'before-node-resolution', 'node-resolved',
+      'before-arguments', 'arguments-ready', 'before-key-read', 'key-read',
+      'before-node-start', 'node-started', 'node-exited', 'wrapper-caught'];
+    const trace = value => `[System.IO.File]::AppendAllText([System.IO.Path]::Combine($PSScriptRoot, 'wrapper-diagnostic.log'), (${value} + [Environment]::NewLine))`;
+    const startup = `
+    try {
+      ${trace("'node-match-count|' + @($node).Count")}
+      ${trace("'executable-exists|' + [System.IO.File]::Exists($info.FileName)")}
+      ${trace("'executable-rooted|' + [System.IO.Path]::IsPathRooted($info.FileName)")}
+      ${trace("'working-directory-exists|' + [System.IO.Directory]::Exists($info.WorkingDirectory)")}
+    } catch {}`;
+    const errorCapture = `
+    $diagnosticError = $_
+    try {
+      ${trace("'location|' + $diagnosticError.InvocationInfo.ScriptLineNumber + '|' + $diagnosticError.InvocationInfo.OffsetInLine")}
+      $diagnosticException = $diagnosticError.Exception
+      $diagnosticDepth = 0
+      while ($null -ne $diagnosticException) {
+        $diagnosticType = [regex]::Replace($diagnosticException.GetType().FullName, '[^A-Za-z0-9_.+<>:]', '_')
+        $diagnosticNative = 'none'
+        if ($diagnosticException -is [System.ComponentModel.Win32Exception]) {
+          $diagnosticNative = [string]$diagnosticException.NativeErrorCode
+        }
+        ${trace("'exception|' + $diagnosticDepth + '|' + $diagnosticType + '|' + $diagnosticException.HResult + '|' + $diagnosticNative")}
+        $diagnosticIndex = 0
+        foreach ($diagnosticFrame in [System.Diagnostics.StackTrace]::new($diagnosticException, $false).GetFrames()) {
+          $diagnosticMethod = $diagnosticFrame.GetMethod()
+          $diagnosticSymbol = 'unknown'
+          if ($null -ne $diagnosticMethod) {
+            $diagnosticSymbol = [regex]::Replace(($diagnosticMethod.DeclaringType.FullName + '::' + $diagnosticMethod.Name), '[^A-Za-z0-9_.+<>:]', '_')
+          }
+          ${trace("'frame|' + $diagnosticDepth + '|' + $diagnosticIndex + '|' + $diagnosticSymbol")}
+          $diagnosticIndex++
+        }
+        $diagnosticException = $diagnosticException.InnerException
+        $diagnosticDepth++
+      }
+    } catch {
+      try { ${trace("'capture-unavailable'")} } catch {}
+    }`;
+    let wrapper = await readFile(wrapperPath, 'utf8');
+    for (const [anchor, name] of [
+      ['    if ($Date -and', 'wrapper-entered'],
+      ['    $node = Get-Command', 'before-node-resolution'],
+      ['    $info = [System.Diagnostics.ProcessStartInfo]', 'node-resolved'],
+      ['    $info.Arguments =', 'before-arguments'],
+      ['    $info.WorkingDirectory =', 'arguments-ready'],
+      ["    $info.EnvironmentVariables['COACH_LOCAL_RECORDS_TOKEN'] =", 'before-key-read'],
+      ['    $process = [System.Diagnostics.Process]', 'key-read'],
+      ['    $started = $process.Start()', 'before-node-start'],
+      ['    $stdout = $process.StandardOutput.ReadToEndAsync()', 'node-started'],
+      ['    $result = $process.ExitCode', 'node-exited'],
+      ["    [Console]::Error.WriteLine('Local reader unavailable;", 'wrapper-caught']
+    ]) {
+      assert.ok(wrapper.includes(anchor), `Missing hosted wrapper anchor: ${name}`);
+      assert.equal(wrapper.indexOf(anchor), wrapper.lastIndexOf(anchor),
+        `Ambiguous hosted wrapper anchor: ${name}`);
+      const extra = name === 'before-node-start' ? startup : name === 'wrapper-caught' ? errorCapture : '';
+      const preload = name === 'wrapper-entered' ? `
+    ${trace("'stage|before-management-import'")}
+    Import-Module -Name ($PSHOME + '\\Modules\\Microsoft.PowerShell.Management\\Microsoft.PowerShell.Management.psd1') -ErrorAction Stop
+    ${trace("'stage|management-imported'")}` : '';
+      wrapper = wrapper.replace(anchor, `    ${trace(`'stage|${name}'`)}${preload}${extra}\n${anchor}`);
+    }
+    const nodeAssignment = '    $info.FileName = $node.Source';
+    assert.ok(wrapper.includes(nodeAssignment), 'Missing hosted executable experiment anchor');
+    assert.equal(wrapper.indexOf(nodeAssignment), wrapper.lastIndexOf(nodeAssignment),
+      'Ambiguous hosted executable experiment anchor');
+    wrapper = wrapper.replace(nodeAssignment, '    $info.FileName = @($node)[0].Source');
+    await writeFile(wrapperPath, wrapper);
+    const readDiagnostics = async () => {
+      const text = await readFile(tracePath, 'utf8').catch(() => '');
+      assert.equal(text.includes(token), false, 'Hosted diagnostics must not contain the fictional key');
+      const lines = text.split(/\r?\n/).filter(Boolean);
+      for (const line of lines) {
+        assert.match(line, /^(?:stage\|[a-z-]+|node-match-count\|[0-9]+|(?:executable-exists|executable-rooted|working-directory-exists)\|(?:True|False)|location\|[0-9]+\|[0-9]+|exception\|[0-9]+\|[A-Za-z0-9_.+<>:]+\|-?[0-9]+\|(?:none|-?[0-9]+)|frame\|[0-9]+\|[0-9]+\|[A-Za-z0-9_.+<>:]+|capture-unavailable)$/);
+        if (line.startsWith('stage|')) assert.ok(stages.includes(line.slice(6)));
+      }
+      return lines;
+    };
     await writeFile(join(scratch, '.local/local-records-key.txt'), token);
     await writeFile(join(scratch, 'read-local-records.mjs'), `
       console.log(JSON.stringify({
@@ -123,10 +207,31 @@ test('local reader S3: isolated wrapper fixture passes only its fake key through
       '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(scratch, 'read-local-records.ps1'), '-Date', date
     ], { encoding: 'utf8', timeout: 20000,
       env: { ...cleanEnvironment(), LEAK_CHECK: 'fictional-parent-marker', COACH_HOSTED_TOKEN: 'fictional-do-not-inherit' } });
+    const diagnostics = await readDiagnostics();
+    for (const line of diagnostics) t.diagnostic(`Fictional hosted wrapper: ${line}`);
     assert.ifError(result.error);
     assert.equal(result.status, 0); assert.equal(result.stderr, '');
     assert.deepEqual(JSON.parse(result.stdout), { tokenPresent: true, leaked: false, args: [date] });
     assert.equal(result.stdout.includes(token), false);
+    assert.deepEqual(diagnostics.filter(line => line.startsWith('stage|')),
+      stages.slice(0, -1).map(name => `stage|${name}`));
+    assert.deepEqual(diagnostics.filter(line => !line.startsWith('stage|')).map(line => line.split('|')[0]),
+      ['node-match-count', 'executable-exists', 'executable-rooted', 'working-directory-exists']);
+    // Exercise fresh failure capture without revealing the missing fictional executable path.
+    await writeFile(tracePath, '');
+    await writeFile(wrapperPath, wrapper.replace('    $started = $process.Start()',
+      "    $info.FileName = [System.IO.Path]::Combine($PSScriptRoot, 'missing-fictional-node.exe')\n    $started = $process.Start()"));
+    const rejected = spawnSync('powershell', [
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', wrapperPath, '-Date', date
+    ], { encoding: 'utf8', timeout: 20000, env: cleanEnvironment() });
+    assert.ifError(rejected.error);
+    assert.equal(rejected.status, 1); assert.equal(rejected.stdout, '');
+    assert.equal(rejected.stderr.replace(/\r\n/g, '\n'), 'Local reader unavailable; no data was written.\n');
+    const failure = await readDiagnostics();
+    assert.ok(failure.includes('stage|wrapper-caught'));
+    assert.ok(failure.some(line => /^exception\|[0-9]+\|System\.ComponentModel\.Win32Exception\|-?[0-9]+\|2$/.test(line)));
+    assert.ok(failure.some(line => line.startsWith('location|')));
+    assert.ok(failure.some(line => line.startsWith('frame|')));
   } finally { await rm(scratch, { recursive: true, force: true }); }
 });
 test('local reader S3/S4: empty days preserve missing values and cursor order is strict', async () => {
