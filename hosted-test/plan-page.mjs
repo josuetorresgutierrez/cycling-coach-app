@@ -61,7 +61,7 @@ el('plan-login').addEventListener('submit', async event => {
     if (!p.sessions.length) el('plan-sessions').textContent = 'Sin sesiones registradas. No significa descanso.';
     el('plan-guidance').textContent = p.strength_guidance ?? 'No hay pautas de fuerza preparadas en esta copia.';
     el('plan-content').hidden = false;
-    el('plan-status').textContent = 'Copia consultada, no sincronizada automáticamente. Comprueba las fechas: no es una prescripción para hoy. No hay pautas de nutrición o recuperación en esta copia.';
+    el('plan-status').textContent = 'Copia consultada, no sincronizada automáticamente. Comprueba las fechas: no es una prescripción para hoy. Sin pautas de nutrición y recuperación vigentes.';
   } catch {
     if (active === controller) {
       clear(); el('plan-status').textContent = 'No se pudo consultar la copia. Sin datos actuales; vuelve a introducir la clave para reintentar.';
