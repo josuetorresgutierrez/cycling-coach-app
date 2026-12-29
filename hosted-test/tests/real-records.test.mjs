@@ -15,7 +15,7 @@ const token = randomBytes(32).toString('hex');
 const realToken = randomBytes(32).toString('hex');
 let scratch, mf, db, realDb;
 const options = ({ flag = 'true', binding = true, realKey = realToken } = {}) => convertV4MiniflareOptions({
-  modules: ['worker.mjs', 'domain.mjs', 'store.mjs', 'approved-plan.mjs', 'plan-page.mjs', 'real-page.mjs'].map(path => ({
+  modules: ['worker.mjs', 'http.mjs', 'domain.mjs', 'store.mjs', 'approved-plan.mjs', 'plan-page.mjs', 'real-page.mjs'].map(path => ({
     type: 'ESModule', path, contents: readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
   })),
   compatibilityDate: '2026-12-26',
