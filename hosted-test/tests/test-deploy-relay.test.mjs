@@ -7,7 +7,9 @@ import { createTestDeployRelay } from '../test-deploy-relay.mjs';
 test('test relay: loopback-only bounded public payload and one sealed credential, no plaintext output', async () => {
   const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const payload = { sourceDigest: 'fictional-public-build', modules: [], manifest: {}, files: {} };
-  const relay = await createTestDeployRelay({ payload, publicKey: publicKey.export({ format: 'jwk' }) });
+  let checkpoint;
+  const relay = await createTestDeployRelay({ payload, publicKey: publicKey.export({ format: 'jwk' }),
+    persistSealed: async sealed => { await Promise.resolve(); checkpoint = sealed; } });
   const headers = { 'X-Relay-Nonce': relay.nonce };
   try {
     assert.match(relay.origin, /^http:\/\/127\.0\.0\.1:\d+$/);
@@ -32,6 +34,7 @@ test('test relay: loopback-only bounded public payload and one sealed credential
     assert.equal(raw.includes(token), false);
     const value = JSON.parse(raw);
     assert.deepEqual(Object.keys(value), ['sealedToken']);
+    assert.equal(checkpoint, value.sealedToken);
     assert.equal(privateDecrypt({ key: privateKey, oaepHash: 'sha256' },
       Buffer.from(value.sealedToken, 'base64')).toString(), token);
   } finally { await relay.close(); }
@@ -57,5 +60,17 @@ test('test relay: reject changed Host and oversized seal without consuming hando
     const valid = await fetch(relay.origin + '/seal', { method: 'POST', headers, body: 'a'.repeat(32) });
     assert.equal(valid.status, 200);
     assert.deepEqual(Object.keys(await valid.json()), ['sealedToken']);
+  } finally { await relay.close(); }
+});
+test('test relay: a failed durable checkpoint never acknowledges a seal', async () => {
+  const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const relay = await createTestDeployRelay({ payload: {}, publicKey: publicKey.export({ format: 'jwk' }),
+    persistSealed: async () => { throw new Error('fictional checkpoint failure'); } });
+  const token = 'fictional-checkpoint-key-1234567890';
+  try {
+    const reply = await fetch(relay.origin + '/seal',
+      { method: 'POST', headers: { 'X-Relay-Nonce': relay.nonce }, body: token });
+    assert.equal(reply.status, 400);
+    assert.deepEqual(await reply.json(), { error: 'Sealing unavailable.' });
   } finally { await relay.close(); }
 });

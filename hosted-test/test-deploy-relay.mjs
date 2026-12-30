@@ -1,10 +1,10 @@
 import { createServer } from 'node:http';
 import { createHash, createPublicKey, publicEncrypt, randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 // Local, short-lived bridge only: no Cloudflare credentials, private keys or secret-file reads.
-export async function createTestDeployRelay({ payload, publicKey }) {
+export async function createTestDeployRelay({ payload, publicKey, persistSealed = async () => {} }) {
   const key = createPublicKey({ key: publicKey, format: 'jwk' });
   const nonce = randomBytes(32).toString('hex');
   let used = false, sealing = false, host = '';
@@ -32,6 +32,7 @@ export async function createTestDeployRelay({ payload, publicKey }) {
       bytes = Buffer.concat(chunks);
       if (!/^[A-Za-z0-9_-]{32,128}$/.test(bytes.toString('utf8'))) throw new Error('Invalid test key.');
       const sealedToken = publicEncrypt({ key, oaepHash: 'sha256' }, bytes).toString('base64');
+      await persistSealed(sealedToken);
       used = true;
       reply(200, { sealedToken });
       clearTimeout(expiry);
@@ -70,7 +71,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       payload.manifest['/' + name] = { hash, size: content.length };
       payload.files[hash] = content.toString('base64');
     }
-    const relay = await createTestDeployRelay({ payload, publicKey });
+    const relay = await createTestDeployRelay({ payload, publicKey, persistSealed: sealed =>
+      writeFile(new URL('.local/record-test-sealed.txt', import.meta.url), sealed, { flag: 'wx' }) });
     console.log(JSON.stringify({ origin: relay.origin, nonce: relay.nonce, sourceDigest: payload.sourceDigest }));
   } catch { console.error('Test deployment relay unavailable; no cloud operation performed.'); process.exitCode = 1; }
 }

@@ -299,6 +299,8 @@ verified test bundle and four public assets on loopback with a random nonce.
 It rejects browser origins, bounds sealing requests, closes after one sealed
 credential or two minutes, and never holds a Cloudflare credential or private
 handoff key. It is not a general file server or an agent permission exception.
+Before acknowledging a seal, it saves ciphertext to ignored `.local/record-test-sealed.txt`
+without overwriting an existing checkpoint, so an interrupted upload does not lose the handoff.
 
 `test-key-handoff.ps1` prepares a new nonexportable Windows-user CNG key and
 exports only its public JWK. RSA-OAEP/SHA-256 seals the test credential for that
