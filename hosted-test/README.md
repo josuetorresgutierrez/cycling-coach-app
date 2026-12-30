@@ -245,3 +245,40 @@ in-process bridge to the independent Worker; no live endpoint is contacted.
 Run `node --test tests/service-reader.test.mjs tests/real-service.test.mjs`
 from `hosted-test`. Hosted destination selection, credentials, command approval,
 deployment, actual readback and Android acceptance remain separate work.
+
+## Deployment configuration preparation (still disabled)
+
+The independent service has an explicit `records-deployment` build mode for the
+proposed Worker `cycling-coach-records` and database `cycling-coach-records-db`.
+Names in configuration do not create resources. Ordinary production builds and
+local development keep their existing configuration and opt-in behavior.
+
+The new mode fails closed unless all three inputs are supplied externally:
+
+| Environment variable | Required value |
+| --- | --- |
+| `COACH_RECORDS_ACCOUNT_ID` | Explicit 32-hex account identifier; no default. |
+| `COACH_RECORDS_DATABASE_ID` | Explicit nonzero database UUID; no name-only provisioning. |
+| `COACH_RECORDS_ORIGIN` | Exact canonical HTTPS origin on a nonreserved DNS hostname; no default or trailing slash. |
+
+These are syntax checks, not proof of account ownership, resource existence,
+DNS resolution or destination authorization. Actual identifiers and origins must
+not be committed. A future authorized operator must verify the database belongs
+to the selected account and is dedicated to this service before using them.
+The deployment mode rejects previews; public Workers and preview URLs stay off,
+and no domain or route is configured by this preparation.
+
+`REAL_RECORDS_TOKEN` is a required secret declaration only; no value is read,
+generated, stored or set by this configuration. `ENABLE_REAL_RECORDS` is omitted
+entirely, so the service remains disabled even in this explicit mode. Declaring a
+database does not initialize its schema. Provisioning, schema initialization,
+secret setup, routing, activation and live acceptance need separate authorization.
+
+After independently authorizing and supplying the three inputs, the **local
+build only** is `npm run build:real -- --mode records-deployment` from
+`hosted-test`. The pinned CLI can auto-provision name-only D1 bindings during
+deployment; this mode requires an explicit database ID instead. Do not treat
+that guard or a successful build as permission to deploy.
+
+Offline checks use invented identifiers/origins without contacting them:
+`node --test tests/deployment-config.test.mjs` from `hosted-test`.
