@@ -7,18 +7,19 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
+import { readServiceRecords } from '../read-service-records.mjs';
 
 const origin = 'http://127.0.0.1:8790', day = '2026-12-26';
 const token = randomBytes(32).toString('hex'), unrelated = randomBytes(32).toString('hex');
 let scratch, mf, db;
-const options = ({ flag = 'true', binding = true, key = token } = {}) => convertV4MiniflareOptions({
+const options = ({ flag = 'true', binding = true, key = token, serviceOrigin = origin } = {}) => convertV4MiniflareOptions({
   modules: ['real-service/worker.mjs', 'http.mjs', 'domain.mjs', 'store.mjs', 'real-page.mjs'].map(path => ({
     type: 'ESModule', path, contents: readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
   })),
   rootPath: fileURLToPath(new URL('../', import.meta.url)),
   modulesRoot: fileURLToPath(new URL('../', import.meta.url)),
   compatibilityDate: '2026-12-26',
-  bindings: { APP_ORIGIN: origin, COACH_TOKEN: unrelated,
+  bindings: { APP_ORIGIN: serviceOrigin, COACH_TOKEN: unrelated,
     ...(flag === null ? {} : { ENABLE_REAL_RECORDS: flag }),
     ...(key === null ? {} : { REAL_RECORDS_TOKEN: key }) },
   d1Databases: { DB: 'unrelated-fictional-db', REAL_DB: 'unrelated-old-real-db',
@@ -64,6 +65,37 @@ test('independent service: exact opt-in and dedicated bindings fail closed witho
     const other = await mf.getD1Database(name);
     assert.deepEqual((await other.prepare("SELECT name FROM sqlite_master WHERE type='table'").all()).results, []);
   }
+});
+test('independent service: fictional HTTPS reader bridge returns records without modifying storage', async () => {
+  const hostedOrigin = 'https://records.example';
+  await configure({ serviceOrigin: hostedOrigin });
+  const created = await mf.dispatchFetch(`${hostedOrigin}/api/real/meals`, {
+    method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(meal('reader-fixture'))
+  });
+  assert.equal(created.status, 201);
+  const saved = await db.prepare('SELECT * FROM real_records ORDER BY seq').all();
+  let calls = 0;
+  const fetchImpl = async (url, options) => {
+    calls++;
+    assert.equal(url.origin, hostedOrigin);
+    assert.equal(options.method, 'GET');
+    return mf.dispatchFetch(url.href, options);
+  };
+  const result = await readServiceRecords({ origin: hostedOrigin, date: day, token, fetchImpl });
+  assert.equal(result.source, hostedOrigin);
+  assert.equal(result.readOnly, true); assert.equal(result.imported, false);
+  assert.equal(result.preparationOnly, true);
+  assert.equal(result.snapshot.records.length, 1);
+  assert.equal(result.snapshot.records[0].origin, 'athlete-input');
+  assert.equal(result.snapshot.records[0].payload.description, meal().description);
+  assert.deepEqual(result.snapshot.missing, ['readiness']);
+  const empty = await readServiceRecords({ origin: hostedOrigin, date: '2000-01-01', token, fetchImpl });
+  assert.deepEqual(empty.snapshot.records, []);
+  assert.deepEqual(empty.snapshot.missing, ['meal', 'readiness']);
+  await assert.rejects(readServiceRecords({ origin: hostedOrigin, date: day, token: unrelated, fetchImpl }));
+  assert.equal(calls, 3);
+  assert.deepEqual((await db.prepare('SELECT * FROM real_records ORDER BY seq').all()).results, saved.results);
 });
 test('independent service: fictional, plan, cache and unknown routes are never exposed', async () => {
   for (const path of ['/', '/index.html', '/app.mjs', '/queue.mjs', '/sw.js', '/manifest.json',

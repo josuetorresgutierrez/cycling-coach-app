@@ -223,3 +223,25 @@ selects the first matching Node application on `PATH`. Its fictional fixture
 also runs the unchanged production script with multiple Node matches.
 Help is offline: `node hosted-test/read-local-records.mjs --help` from the root.
 Offline tests: `node --test tests/local-reader.test.mjs` from `hosted-test`.
+
+## Independent-service reader preparation
+
+`read-service-records.mjs` exports `readServiceRecords({ origin, date, token,
+fetchImpl })` for code-level integration with the independent service. It requires
+an explicit canonical HTTPS origin (no trailing slash, path, query, fragment or
+userinfo) and an explicitly injected transport. There is no default network
+transport, CLI, environment override, credential-file lookup or agent permission
+for this reader. The loopback command and its port 8789 remain unchanged.
+
+Both readers reuse the same bounded response and provenance validation. The
+service reader makes only `GET /api/real/day`, disables redirects and caching,
+uses a five-second timeout, and returns a read-only, preparation-only envelope.
+An injected transport must honor those request options; it is not an authorization
+mechanism. Obtain separate destination/read/credential authorization before any
+future live transport is wired or invoked. Never reuse simulator or trial keys.
+
+Offline tests use `https://records.example`, fictional credentials and an
+in-process bridge to the independent Worker; no live endpoint is contacted.
+Run `node --test tests/service-reader.test.mjs tests/real-service.test.mjs`
+from `hosted-test`. Hosted destination selection, credentials, command approval,
+deployment, actual readback and Android acceptance remain separate work.
