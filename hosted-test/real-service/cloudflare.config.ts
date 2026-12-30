@@ -28,30 +28,36 @@ function requiredOrigin() {
 
 export default defineConfig(({ mode, isPreview }) => {
   const deployment = mode === 'records-deployment';
+  const testing = mode === 'records-test';
+  const explicit = deployment || testing;
   let accountId = '', databaseId = '', origin = '';
-  if (deployment) {
+  if (explicit) {
     if (isPreview) throw new Error('Record deployment configuration does not support previews.');
     accountId = requiredIdentifier('COACH_RECORDS_ACCOUNT_ID', /^[0-9a-f]{32}$/i);
     databaseId = requiredIdentifier('COACH_RECORDS_DATABASE_ID', /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i);
     origin = requiredOrigin();
+    if (testing && !/^https:\/\/cycling-coach-records-test\.[^.]+\.workers\.dev$/.test(origin)) {
+      throw new Error('Test origin must match the dedicated test Worker on workers.dev.');
+    }
   }
   return {
-    ...(deployment ? { accountId } : {}),
+    ...(explicit ? { accountId } : {}),
     worker: {
-      name: deployment ? 'cycling-coach-records' : 'cycling-coach-real-records-preparation',
+      name: testing ? 'cycling-coach-records-test' : deployment ? 'cycling-coach-records' : 'cycling-coach-real-records-preparation',
       entrypoint: './worker.mjs',
       compatibilityDate: '2026-12-26',
-      workersDev: false,
+      workersDev: testing,
       previewUrls: false,
       assets: { runWorkerFirst: true },
       observability: { enabled: true, traces: { enabled: true } },
       env: {
         ASSETS: bindings.assets(),
-        APP_ORIGIN: bindings.text(deployment ? origin : mode === 'development'
+        APP_ORIGIN: bindings.text(explicit ? origin : mode === 'development'
           ? 'http://127.0.0.1:8790' : 'https://configure-before-deployment.invalid'),
-        ...(deployment ? {
-          REAL_RECORDS_DB: bindings.d1({ id: databaseId, name: 'cycling-coach-records-db' }),
-          REAL_RECORDS_TOKEN: bindings.secret()
+        ...(explicit ? {
+          REAL_RECORDS_DB: bindings.d1({ id: databaseId, name: testing ? 'cycling-coach-records-test-db' : 'cycling-coach-records-db' }),
+          REAL_RECORDS_TOKEN: bindings.secret(),
+          ...(testing ? { ENABLE_REAL_RECORDS: bindings.text('true') } : {})
         } : mode === 'development' && process.env.COACH_LOCAL_RECORDS === 'true' ? {
           ENABLE_REAL_RECORDS: bindings.text('true'),
           REAL_RECORDS_DB: bindings.d1({ name: 'cycling-coach-real-records-local-db' }),

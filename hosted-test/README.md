@@ -282,3 +282,35 @@ that guard or a successful build as permission to deploy.
 
 Offline checks use invented identifiers/origins without contacting them:
 `node --test tests/deployment-config.test.mjs` from `hosted-test`.
+
+## Isolated remote test environment
+
+The separately authorized `records-test` mode fixes the Worker name to
+`cycling-coach-records-test` and database name to `cycling-coach-records-test-db`.
+It requires the same explicit account/database inputs and an exact
+`https://cycling-coach-records-test.<subdomain>.workers.dev` origin. Only this
+mode enables records and the public test URL; previews stay disabled. Ordinary
+builds and `records-deployment` keep their previous disabled behavior.
+Use fictional entries only. This environment is not the athlete's real store.
+
+The operator deploys through the authorized Cloudflare MCP connection, not an
+ambient CLI login. A temporary `test-deploy-relay.mjs` process serves only the
+verified test bundle and four public assets on loopback with a random nonce.
+It rejects browser origins, bounds sealing requests, closes after one sealed
+credential or two minutes, and never holds a Cloudflare credential or private
+handoff key. It is not a general file server or an agent permission exception.
+
+`test-key-handoff.ps1` prepares a new nonexportable Windows-user CNG key and
+exports only its public JWK. RSA-OAEP/SHA-256 seals the test credential for that
+key; completion stores it with Windows-user DPAPI in ignored
+`.local/record-test-key.dpapi` and removes the owned temporary CNG key. Existing
+protected keys are never replaced. Windows-account protection does not defend
+against malicious code running as the same user.
+
+For private manual testing after successful handoff, the user—not the coaching
+agent—may run `powershell -NoProfile -ExecutionPolicy Bypass -File
+hosted-test/test-key-handoff.ps1 -Action Copy`. This copies the test credential
+to the clipboard, not console output. Use it privately and clear the clipboard
+afterward; never paste it into chat. No existing agent permissions are broadened.
+Remote resources remain for testing; deletion needs separate authorization.
+API smoke results do not establish physical Android acceptance.

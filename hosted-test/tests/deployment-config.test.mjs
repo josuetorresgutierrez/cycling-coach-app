@@ -113,3 +113,37 @@ test('deployment config: non-DNS hostname labels fail closed', () => {
       }));
   }
 });
+test('test deployment: fixed test resources alone enable records and the public test URL', () => {
+  const origin = 'https://cycling-coach-records-test.fixture.workers.dev';
+  withEnvironment({ ...fictional, COACH_RECORDS_ORIGIN: origin }, () => {
+    const result = config('records-test');
+    assert.equal(result.accountId, fictional.COACH_RECORDS_ACCOUNT_ID);
+    assert.equal(result.worker.name, 'cycling-coach-records-test');
+    assert.equal(result.worker.workersDev, true);
+    assert.equal(result.worker.previewUrls, false);
+    assert.equal(result.worker.assets.runWorkerFirst, true);
+    assert.deepEqual(result.worker.env.APP_ORIGIN, { type: 'text', value: origin });
+    assert.deepEqual(result.worker.env.REAL_RECORDS_DB,
+      { type: 'd1', id: fictional.COACH_RECORDS_DATABASE_ID, name: 'cycling-coach-records-test-db' });
+    assert.deepEqual(result.worker.env.REAL_RECORDS_TOKEN, { type: 'secret' });
+    assert.deepEqual(result.worker.env.ENABLE_REAL_RECORDS, { type: 'text', value: 'true' });
+    assert.deepEqual(Object.keys(result.worker.env).sort(),
+      ['APP_ORIGIN', 'ASSETS', 'ENABLE_REAL_RECORDS', 'REAL_RECORDS_DB', 'REAL_RECORDS_TOKEN']);
+  });
+});
+test('test deployment: missing identifiers, other destinations and previews fail closed', () => {
+  const testOrigin = 'https://cycling-coach-records-test.fixture.workers.dev';
+  for (const name of names.slice(1)) {
+    withEnvironment({ ...fictional, COACH_RECORDS_ORIGIN: testOrigin, [name]: undefined }, () =>
+      assert.throws(() => config('records-test')));
+  }
+  for (const origin of [fictional.COACH_RECORDS_ORIGIN,
+    'https://cycling-coach-records.fixture.workers.dev',
+    'https://cycling-coach-records-test.fixture.extra.workers.dev',
+    'https://cycling-coach-records-test.fixture.workers.dev:8443']) {
+    withEnvironment({ ...fictional, COACH_RECORDS_ORIGIN: origin }, () =>
+      assert.throws(() => config('records-test')));
+  }
+  withEnvironment({ ...fictional, COACH_RECORDS_ORIGIN: testOrigin }, () =>
+    assert.throws(() => config('records-test', true), /preview/i));
+});
