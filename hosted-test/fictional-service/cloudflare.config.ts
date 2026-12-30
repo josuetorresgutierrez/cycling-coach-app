@@ -3,7 +3,7 @@ import { bindings, defineConfig } from 'cf/config';
 export default defineConfig(({ mode }) => ({
   worker: {
     name: 'cycling-coach-fictional-test',
-    entrypoint: './worker.mjs',
+    entrypoint: '../worker.mjs',
     compatibilityDate: '2026-12-26',
     workersDev: false,
     previewUrls: false,

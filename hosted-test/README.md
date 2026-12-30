@@ -166,6 +166,44 @@ Its script/queue aliases are deliberately outside the fictional shell cache.
 The real-record page is not an offline cached application; network failures retain
 pending inputs and require explicit retry.
 
+## Independent real-record service preparation
+
+`real-service/` is a separate Worker entrypoint and configuration. It reuses the
+shared HTTP safeguards, real-record store and mobile client, but has no simulator
+or approved-plan handler. Existing service behavior remains unchanged.
+
+From `hosted-test`, use `npm run test:real` for fictional isolated service tests
+and `npm run build:real` for its local build. The two services are registered npm
+workspaces with the same exact tool versions in the shared lockfile; no additional
+packages or version upgrades are required.
+
+The original `npm run dev` and `npm run build` commands now target
+`fictional-service/`. Its port remains 8789; its environment directory and explicit
+local persistence path still point to the existing `hosted-test` locations.
+No local secrets or databases are moved. Builds are written separately under
+each service's `.cloudflare/output/v1/` directory.
+
+Its local origin is `http://127.0.0.1:8790`. `npm run dev:real` is disabled for
+records unless the development-only `COACH_LOCAL_RECORDS=true` opt-in is present.
+The opted-in configuration declares only its own `REAL_RECORDS_DB` and
+`REAL_RECORDS_TOKEN`, plus the exact activation flag. Missing storage or key
+configuration fails closed; neither `DB`, `REAL_DB` nor `COACH_TOKEN` is a fallback.
+No key, database or schema is provisioned by this preparation.
+
+The public entry is `/local-records`, not `/`. Only its client/queue aliases,
+stylesheet and icon are available. Fictional APIs, the plan, service-worker/cache
+bundles and all other routes return 404. Shared static source files are still in
+the build directory; Worker-first routing and the exact allowlist must remain
+enabled so those files are not publicly reachable.
+
+Both production builds are checked with the local opt-in set and must still omit
+real storage, key and activation bindings. The independent build also omits all
+simulator bindings and keeps a non-live origin placeholder. Nothing is deployed
+or activated for actual entries. The old loopback reader remains fixed at port
+8789; it is **not** wired to this preparation. A hosted real reader, actual
+destination, credential setup and Android acceptance require separate work and
+authorization. No private plan is copied into this service.
+
 ## Local read-only OpenCode preparation
 
 `read-local-records.mjs` accepts only loopback `http://127.0.0.1:8789` and
