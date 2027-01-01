@@ -248,6 +248,31 @@ deployment, actual readback and Android acceptance remain separate work.
 
 ## Deployment configuration preparation (still disabled)
 
+The selected future production origin is
+`https://cycling-coach-records.josueypatri.workers.dev`.
+The explicit `records-production-preparation` build mode requires that exact
+`COACH_RECORDS_ORIGIN` and explicit account/database identifiers, declares only
+`cycling-coach-records` / `cycling-coach-records-db`, and rejects previews.
+It does not set `ENABLE_REAL_RECORDS`, enable `workersDev`, configure a route,
+create a credential, or contact the account. Ordinary builds, `records-deployment`
+and the isolated `records-test` mode retain their previous behavior.
+
+This is local preparation only, not a deployed or reachable production service.
+Production activation, private credential provisioning and live reads/writes
+require separate scope and authorization. Do not send actual athlete records
+to the test environment.
+
+The prepared production screen is selected only by the explicit production
+preparation UI marker. It retains the existing activation gate: without
+`ENABLE_REAL_RECORDS` set exactly to `true`, **all routes remain blocked**,
+including static pages. Selecting copy does not enable records or expose a page.
+The existing fictional test/local screens remain unchanged.
+
+Production copy includes "Sin pautas de nutrición y recuperación vigentes."
+No plan or guidance endpoint is introduced. Data retention/deletion procedures,
+pending-input privacy, remote logging and live mobile acceptance still need
+review before actual records are collected.
+
 The independent service has an explicit `records-deployment` build mode for the
 proposed Worker `cycling-coach-records` and database `cycling-coach-records-db`.
 Names in configuration do not create resources. Ordinary production builds and

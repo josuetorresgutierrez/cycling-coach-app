@@ -12,8 +12,8 @@ import { readServiceRecords } from '../read-service-records.mjs';
 const origin = 'http://127.0.0.1:8790', day = '2026-12-26';
 const token = randomBytes(32).toString('hex'), unrelated = randomBytes(32).toString('hex');
 let scratch, mf, db;
-const options = ({ flag = 'true', binding = true, key = token, serviceOrigin = origin } = {}) => convertV4MiniflareOptions({
-  modules: ['real-service/worker.mjs', 'http.mjs', 'domain.mjs', 'store.mjs', 'real-page.mjs'].map(path => ({
+const options = ({ flag = 'true', binding = true, key = token, serviceOrigin = origin, marker = undefined } = {}) => convertV4MiniflareOptions({
+  modules: ['real-service/worker.mjs', 'http.mjs', 'domain.mjs', 'store.mjs', 'real-page.mjs', 'production-page.mjs'].map(path => ({
     type: 'ESModule', path, contents: readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
   })),
   rootPath: fileURLToPath(new URL('../', import.meta.url)),
@@ -21,7 +21,8 @@ const options = ({ flag = 'true', binding = true, key = token, serviceOrigin = o
   compatibilityDate: '2026-12-26',
   bindings: { APP_ORIGIN: serviceOrigin, COACH_TOKEN: unrelated,
     ...(flag === null ? {} : { ENABLE_REAL_RECORDS: flag }),
-    ...(key === null ? {} : { REAL_RECORDS_TOKEN: key }) },
+    ...(key === null ? {} : { REAL_RECORDS_TOKEN: key }),
+    ...(marker === undefined ? {} : { RECORDS_UI: marker }) },
   d1Databases: { DB: 'unrelated-fictional-db', REAL_DB: 'unrelated-old-real-db',
     ...(binding ? { REAL_RECORDS_DB: 'independent-test-db' } : {}) },
   resourcePersistencePath: join(scratch, 'state'),
@@ -188,4 +189,69 @@ test('independent service: durable replay, rollback, provenance and restart rema
   assert.deepEqual(empty.records, []); assert.deepEqual(empty.missing, ['meal', 'readiness']);
   const tables = (await db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all()).results.map(row => row.name);
   assert.equal(tables.includes('records'), false); assert.equal(tables.includes('context'), false);
+});
+
+test('production preparation: marker without enable blocks all routes and storage', async () => {
+  await configure({ marker: 'production-preparation', flag: 'false' });
+  for (const path of ['/local-records', '/real-app.mjs', '/real-queue.mjs', '/style.css', '/icon.svg',
+    '/api/real/day', '/api/real/meals', '/api/real/readiness']) {
+    const response = await call(path, { headers: { Authorization: `Bearer ${token}` } });
+    assert.equal(response.status, 404, path);
+    assert.match(response.headers.get('cache-control'), /no-store/);
+  }
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM real_records').first()).n, 0);
+  await configure();
+});
+
+test('production preparation: unknown marker is rejected even when enabled', async () => {
+  await configure({ marker: 'wrong-marker', flag: 'true' });
+  for (const path of ['/local-records', '/real-app.mjs', '/api/real/day']) {
+    assert.equal((await call(path, { headers: { Authorization: `Bearer ${token}` } })).status, 404, path);
+  }
+  await configure();
+});
+
+test('production preparation: absent marker keeps the real test view unchanged', async () => {
+  await configure({ marker: undefined, flag: 'true' });
+  const html = await (await call('/local-records', { headers: { Authorization: '' } })).text();
+  assert.match(html, /src="\/real-app.mjs"/);
+  assert.equal(html.includes('id="sessions"'), false);
+  assert.equal(html.includes('id="guidance"'), false);
+  assert.equal(html.includes('Sin pautas de nutrición y recuperación vigentes.'), false);
+  const client = await (await call('/real-app.mjs', { headers: { Authorization: '' } })).text();
+  assert.match(client, /from '\/real-queue.mjs'/);
+  assert.match(client, /Conectado a la preparación local\. Solo datos ficticios\./);
+  await configure();
+});
+
+test('production preparation: enabled marker serves production HTML and module without plan or key, API guards intact', async () => {
+  await configure({ marker: 'production-preparation', flag: 'true' });
+  const htmlResponse = await call('/local-records', { headers: { Authorization: '' } });
+  assert.equal(htmlResponse.status, 200);
+  assert.match(htmlResponse.headers.get('cache-control'), /no-store/);
+  const html = await htmlResponse.text();
+  assert.equal(html.includes(token), false);
+  assert.match(html, /Sin pautas de nutrición y recuperación vigentes\./);
+  assert.equal(html.includes('id="sessions"'), false);
+  assert.equal(html.includes('id="guidance"'), false);
+  assert.equal(html.includes('ficticio'), false);
+  assert.equal(html.includes('simulador'), false);
+  assert.equal(html.includes('prueba'), false);
+  assert.match(html, /src="\/real-app.mjs"/);
+
+  const clientResponse = await call('/real-app.mjs', { headers: { Authorization: '' } });
+  assert.equal(clientResponse.status, 200);
+  assert.match(clientResponse.headers.get('cache-control'), /no-store/);
+  const client = await clientResponse.text();
+  assert.equal(client.includes(token), false);
+  assert.match(client, /from '\/real-queue.mjs'/);
+  assert.match(client, /Conectado a tu historial personal de registros\./);
+  assert.equal(client.includes('ficticio'), false);
+  assert.equal(client.includes('simulador'), false);
+  assert.equal(client.includes('prueba'), false);
+
+  assert.equal((await call('/api/real/day', { headers: { Authorization: '' } })).status, 401);
+  assert.equal((await call('/api/real/meals', { headers: { Authorization: '' } })).status, 401);
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM real_records').first()).n, 0);
+  await configure();
 });

@@ -29,13 +29,17 @@ function requiredOrigin() {
 export default defineConfig(({ mode, isPreview }) => {
   const deployment = mode === 'records-deployment';
   const testing = mode === 'records-test';
-  const explicit = deployment || testing;
+  const preparingProduction = mode === 'records-production-preparation';
+  const explicit = deployment || testing || preparingProduction;
   let accountId = '', databaseId = '', origin = '';
   if (explicit) {
     if (isPreview) throw new Error('Record deployment configuration does not support previews.');
     accountId = requiredIdentifier('COACH_RECORDS_ACCOUNT_ID', /^[0-9a-f]{32}$/i);
     databaseId = requiredIdentifier('COACH_RECORDS_DATABASE_ID', /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i);
     origin = requiredOrigin();
+    if (preparingProduction && origin !== 'https://cycling-coach-records.josueypatri.workers.dev') {
+      throw new Error('Production preparation origin must match the selected records Worker.');
+    }
     if (testing && !/^https:\/\/cycling-coach-records-test\.[^.]+\.workers\.dev$/.test(origin)) {
       throw new Error('Test origin must match the dedicated test Worker on workers.dev.');
     }
@@ -43,7 +47,7 @@ export default defineConfig(({ mode, isPreview }) => {
   return {
     ...(explicit ? { accountId } : {}),
     worker: {
-      name: testing ? 'cycling-coach-records-test' : deployment ? 'cycling-coach-records' : 'cycling-coach-real-records-preparation',
+      name: testing ? 'cycling-coach-records-test' : deployment || preparingProduction ? 'cycling-coach-records' : 'cycling-coach-real-records-preparation',
       entrypoint: './worker.mjs',
       compatibilityDate: '2026-12-26',
       workersDev: testing,
@@ -57,7 +61,8 @@ export default defineConfig(({ mode, isPreview }) => {
         ...(explicit ? {
           REAL_RECORDS_DB: bindings.d1({ id: databaseId, name: testing ? 'cycling-coach-records-test-db' : 'cycling-coach-records-db' }),
           REAL_RECORDS_TOKEN: bindings.secret(),
-          ...(testing ? { ENABLE_REAL_RECORDS: bindings.text('true') } : {})
+          ...(testing ? { ENABLE_REAL_RECORDS: bindings.text('true') } : {}),
+          ...(preparingProduction ? { RECORDS_UI: bindings.text('production-preparation') } : {})
         } : mode === 'development' && process.env.COACH_LOCAL_RECORDS === 'true' ? {
           ENABLE_REAL_RECORDS: bindings.text('true'),
           REAL_RECORDS_DB: bindings.d1({ name: 'cycling-coach-real-records-local-db' }),

@@ -27,6 +27,60 @@ function withEnvironment(values, run) {
 }
 const config = (mode = 'records-deployment', isPreview = false) => configure({ mode, isPreview });
 
+const productionOrigin = 'https://cycling-coach-records.josueypatri.workers.dev';
+test('production preparation: selected origin stays isolated and disabled', () => {
+  withEnvironment({ ...fictional, COACH_RECORDS_ORIGIN: productionOrigin }, () => {
+    const result = config('records-production-preparation');
+    assert.equal(result.accountId, fictional.COACH_RECORDS_ACCOUNT_ID);
+    assert.equal(result.worker.name, 'cycling-coach-records');
+    assert.equal(result.worker.workersDev, false);
+    assert.equal(result.worker.previewUrls, false);
+    assert.equal(result.worker.assets.runWorkerFirst, true);
+    assert.deepEqual(result.worker.env.APP_ORIGIN, { type: 'text', value: productionOrigin });
+    assert.deepEqual(result.worker.env.REAL_RECORDS_DB,
+      { type: 'd1', id: fictional.COACH_RECORDS_DATABASE_ID, name: 'cycling-coach-records-db' });
+    assert.deepEqual(result.worker.env.REAL_RECORDS_TOKEN, { type: 'secret' });
+    assert.deepEqual(result.worker.env.RECORDS_UI, { type: 'text', value: 'production-preparation' });
+    assert.deepEqual(Object.keys(result.worker.env).sort(),
+      ['APP_ORIGIN', 'ASSETS', 'REAL_RECORDS_DB', 'REAL_RECORDS_TOKEN', 'RECORDS_UI']);
+  });
+});
+
+test('production preparation: RECORDS_UI marker is absent in every other mode', () => {
+  withEnvironment(fictional, () => {
+    const deployment = config('records-deployment');
+    assert.deepEqual(Object.keys(deployment.worker.env).sort(),
+      ['APP_ORIGIN', 'ASSETS', 'REAL_RECORDS_DB', 'REAL_RECORDS_TOKEN']);
+    assert.equal('RECORDS_UI' in deployment.worker.env, false);
+  });
+  withEnvironment({ ...fictional, COACH_RECORDS_ORIGIN: 'https://cycling-coach-records-test.fixture.workers.dev' }, () => {
+    const testing = config('records-test');
+    assert.deepEqual(Object.keys(testing.worker.env).sort(),
+      ['APP_ORIGIN', 'ASSETS', 'ENABLE_REAL_RECORDS', 'REAL_RECORDS_DB', 'REAL_RECORDS_TOKEN']);
+    assert.equal('RECORDS_UI' in testing.worker.env, false);
+  });
+  withEnvironment(fictional, () => {
+    const development = config('development');
+    assert.deepEqual(Object.keys(development.worker.env).sort(),
+      ['APP_ORIGIN', 'ASSETS', 'ENABLE_REAL_RECORDS', 'REAL_RECORDS_DB', 'REAL_RECORDS_TOKEN']);
+    assert.equal('RECORDS_UI' in development.worker.env, false);
+  });
+});
+test('production preparation: other destinations, previews and missing identifiers fail closed', () => {
+  for (const origin of [fictional.COACH_RECORDS_ORIGIN,
+    'https://cycling-coach-records-test.josueypatri.workers.dev',
+    'https://cycling-coach-records.other.workers.dev', `${productionOrigin}/`]) {
+    withEnvironment({ ...fictional, COACH_RECORDS_ORIGIN: origin }, () =>
+      assert.throws(() => config('records-production-preparation')));
+  }
+  for (const name of names.slice(1)) {
+    withEnvironment({ ...fictional, COACH_RECORDS_ORIGIN: productionOrigin, [name]: undefined }, () =>
+      assert.throws(() => config('records-production-preparation')));
+  }
+  withEnvironment({ ...fictional, COACH_RECORDS_ORIGIN: productionOrigin }, () =>
+    assert.throws(() => config('records-production-preparation', true), /preview/i));
+});
+
 test('deployment config: explicit IDs and HTTPS origin declare isolated but disabled resources', () => {
   withEnvironment(fictional, () => {
     const result = config();

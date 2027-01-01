@@ -1,6 +1,7 @@
 import { canaryDay, fail } from '../domain.mjs';
 import { createStore } from '../store.mjs';
 import { createRealHtml, realClient } from '../real-page.mjs';
+import { createProductionHtml, productionClient } from '../production-page.mjs';
 import { headers, json, validToken, authorized, readJson, checkOrigin } from '../http.mjs';
 
 const publicPaths = new Set(['/local-records', '/real-app.mjs', '/real-queue.mjs', '/style.css', '/icon.svg']);
@@ -11,19 +12,25 @@ export default {
       const url = checkOrigin(request, env.APP_ORIGIN);
       const page = request.method === 'GET' && publicPaths.has(url.pathname);
       if (!page && !apiPaths.has(url.pathname)) fail(404, 'Ruta no disponible.');
+      // Existing activation gate: every route, including static assets, stays 404
+      // unless ENABLE_REAL_RECORDS is exactly 'true' — marker or no marker.
       if (env.ENABLE_REAL_RECORDS !== 'true') fail(404, 'Ruta no disponible.');
+      const marker = env.RECORDS_UI;
+      if (marker !== undefined && marker !== 'production-preparation') fail(404, 'Ruta no disponible.');
+      const production = marker === 'production-preparation';
       if (!env.REAL_RECORDS_DB?.prepare || !validToken(env.REAL_RECORDS_TOKEN)) {
         fail(503, 'Registro personal no configurado.');
       }
       if (page) {
         if (url.pathname === '/real-app.mjs') {
-          return new Response(realClient, { headers: { ...headers, 'Content-Type': 'text/javascript; charset=utf-8' } });
+          const client = production ? productionClient : realClient;
+          return new Response(client, { headers: { ...headers, 'Content-Type': 'text/javascript; charset=utf-8' } });
         }
         const html = url.pathname === '/local-records';
         const asset = html ? '/' : url.pathname === '/real-queue.mjs' ? '/queue.mjs' : url.pathname;
         const response = await env.ASSETS.fetch(new URL(asset, url).href);
         if (!response.ok) fail(503, 'Pantalla local no disponible.');
-        return new Response(html ? createRealHtml(await response.text()) : response.body, {
+        return new Response(html ? (production ? createProductionHtml(await response.text()) : createRealHtml(await response.text())) : response.body, {
           headers: { ...headers, 'Content-Type': html ? 'text/html; charset=utf-8' : response.headers.get('Content-Type') ?? 'text/plain; charset=utf-8' }
         });
       }
