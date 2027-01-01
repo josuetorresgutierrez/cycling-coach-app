@@ -3,7 +3,7 @@ import { runInNewContext } from 'node:vm';
 import { createQueue, recordAcknowledgement } from '../../mobile-prototype/public/queue.mjs';
 import { realClient } from '../real-page.mjs';
 
-export function setupRealClient(fetch) {
+export function setupRealClient(fetch, client = realClient, confirm = () => false) {
   const nodes = new Map(), values = new Map(), events = {};
   const node = () => ({
     value: '', hidden: false, textContent: '', children: [], events: {}, fields: {},
@@ -14,11 +14,11 @@ export function setupRealClient(fetch) {
   });
   const get = id => { if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id); };
   get('workspace').hidden = true;
-  runInNewContext(realClient.replace(/^\s*import[^\n]+\n/, ''), {
+  runInNewContext(client.replace(/^\s*import[^\n]+\n/, ''), {
     createQueue, recordAcknowledgement, AbortSignal,
     sessionStorage: { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) },
     document: { getElementById: get, createElement: node },
-    window: { addEventListener(name, callback) { events[name] = callback; } },
+    window: { confirm, addEventListener(name, callback) { events[name] = callback; } },
     FormData: class { constructor(form) { this.fields = form.fields; } *[Symbol.iterator]() { yield* Object.entries(this.fields); } },
     fetch
   });

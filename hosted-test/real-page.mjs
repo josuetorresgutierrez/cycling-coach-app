@@ -22,7 +22,7 @@ export function createRealHtml(template) {
 export const realClient = `
 import { createQueue, recordAcknowledgement } from '/real-queue.mjs';
 const el = id => document.getElementById(id);
-let token = '', queue, session = 0, revision = 0;
+let token = '', queue, session = 0, revision = 0, sending = 0;
 const status = text => { el('status').textContent = text; };
 function list(id, values) {
   el(id).replaceChildren(...values.map(text => {
@@ -32,7 +32,27 @@ function list(id, values) {
 function pending() {
   const items = queue?.pending() ?? [];
   list('pending', items.map(item => item.body.date + ' · ' + (item.path.endsWith('/meals') ? 'Comida' : 'Descanso') + ' · sin confirmar'));
-  el('retry').disabled = items.length === 0;
+  el('retry').disabled = items.length === 0 || sending > 0;
+  if (items.length) {
+    const row = document.createElement('li'), button = document.createElement('button');
+    button.type = 'button'; button.textContent = 'Descartar pendientes (' + items.length + ')';
+    button.disabled = sending > 0;
+    button.addEventListener('click', discardPending);
+    row.append(button); el('pending').append(row);
+  }
+}
+function discardPending() {
+  if (!queue || !token || sending) return;
+  const active = queue, connected = session;
+  try {
+    const count = active.pending().length;
+    if (!count || !window.confirm('Se descartarán ' + count + ' envíos sin confirmar de esta pestaña. Esto no borra los registros que el servidor ya haya recibido. ¿Continuar?')) return;
+    if (queue !== active || connected !== session || sending) return;
+    active.discard(); pending();
+    status('Pendientes descartados de esta pestaña. Los registros del servidor no se han borrado.');
+  } catch {
+    status('No se pudieron descartar los pendientes. Conserva esta pestaña para revisarlos.');
+  }
 }
 const validRecord = (record, date) => record?.origin === 'athlete-input' &&
   typeof record.id === 'string' && record.id.length > 0 &&
@@ -82,8 +102,9 @@ async function refresh() {
   }
 }
 async function flush() {
+  if (!queue || !token) return;
   const connected = session, active = queue, credential = token;
-  el('retry').disabled = true;
+  sending++; pending();
   try {
     await active.flush(async item => {
       if (connected !== session) throw new Error('Conexión retirada.');
@@ -92,7 +113,10 @@ async function flush() {
     if (connected === session) await refresh();
   } catch {
     if (connected === session) status('No hay confirmación. Conserva los pendientes y reintenta.');
-  } finally { if (connected === session) pending(); }
+  } finally {
+    sending--;
+    if (queue && token) pending();
+  }
 }
 el('login').addEventListener('submit', async event => {
   event.preventDefault();

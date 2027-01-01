@@ -204,6 +204,57 @@ or activated for actual entries. The old loopback reader remains fixed at port
 destination, credential setup and Android acceptance require separate work and
 authorization. No private plan is copied into this service.
 
+## Preview the prepared production screen locally
+
+From `hosted-test`, run on Windows:
+
+```powershell
+npm run preview:production
+```
+
+Open **http://127.0.0.1:8791/local-records**, paste the new temporary key from your
+clipboard into the access field, and connect. Never paste the key into chat.
+Use **fictional inputs only**: the exact production-screen wording deliberately
+does not identify the page as a simulator. This local preview does not activate
+production, contact a hosted service, or use existing keys, `.local` records, or
+Cloudflare account configuration.
+
+Check that a fictional meal and readiness entry receive server confirmation and
+remain visible after reloading and reconnecting. The key stays on your clipboard
+unless replaced; after each reload, paste it again to reconnect. The server uses
+the actual independent Worker, production page/client, authentication, and a
+dedicated temporary local D1 database. It cannot display the athlete plan.
+
+Pending entries remain in this tab across logout and reload until acknowledged.
+When connected, **Descartar pendientes** offers an explicit, confirmed discard
+of this tab's unconfirmed entries. Cancellation leaves the exact queue intact.
+Discard is unavailable while a send is active, performs no server request, and
+does not delete any record the server may already have received after a lost
+acknowledgement. The simulator queue is separate and is not cleared.
+
+The agreed policy is to keep confirmed history until the user requests deletion,
+without automatic expiry. This client-side discard does **not** implement
+confirmed-record deletion, export, backup cleanup, or a production retention job.
+Those remain separate work requiring a bounded scope and verification.
+
+Stop with **Ctrl+C**, then clear the clipboard:
+
+```powershell
+Set-Clipboard -Value ''
+```
+
+Normal shutdown removes the preview database. Restart starts empty with a new
+key; an abrupt process termination may leave disposable `coach-screen-preview-*`
+scratch under the approved temporary directory, never in the athlete workspace.
+Port 8791 must be free; the launcher will not expose another interface or silently
+choose a different address. This is a PC-browser preview, not Android or deployed
+production acceptance. No source or production configuration is changed at startup.
+Unlike this preview, `npm run dev:real` selects the local-records page, not the
+production-preparation page.
+
+Offline help: `node manual-production-preview.mjs --help`.
+Tests: `node --test tests/manual-production-preview.test.mjs`.
+
 ## Local read-only OpenCode preparation
 
 `read-local-records.mjs` accepts only loopback `http://127.0.0.1:8789` and

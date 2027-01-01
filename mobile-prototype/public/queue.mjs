@@ -22,6 +22,11 @@ export function createQueue(storage, context = 'synthetic') {
   const commit = next => storage.setItem(key, JSON.stringify(next));
   return {
     pending: () => read(),
+    discard() {
+      if (active) throw new Error('Hay un envío en curso. Espera a que termine.');
+      read();
+      commit([]);
+    },
     enqueue(path, payload) {
       const items = read();
       if (!paths.includes(path)) throw new Error('Operación no disponible.');
