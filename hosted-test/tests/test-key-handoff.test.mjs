@@ -13,11 +13,18 @@ test('test key handoff: encrypted bridge, DPAPI storage, no overwrite or output 
   const quote = value => `'${value.replaceAll("'", "''")}'`;
   const command = script => spawnSync('powershell', ['-NoProfile', '-EncodedCommand',
     Buffer.from(script, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: 10000 });
-  const run = args => spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass',
-    '-File', join(dir, 'test-key-handoff.ps1'), ...args], { encoding: 'utf8', timeout: 20000 });
+  const run = (stage, args) => {
+    const started = performance.now();
+    const result = spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass',
+      '-File', join(dir, 'test-key-handoff.ps1'), ...args], { encoding: 'utf8', timeout: 20000 });
+    // Report fixture stages only; never include arguments, output, or key material.
+    t.diagnostic(JSON.stringify({ stage, elapsedMs: Math.round(performance.now() - started),
+      status: result.status, signal: result.signal, spawnError: result.error?.code ?? null }));
+    return result;
+  };
   try {
     await copyFile(new URL('../test-key-handoff.ps1', import.meta.url), join(dir, 'test-key-handoff.ps1'));
-    const first = run(['-Action', 'Prepare']);
+    const first = run('prepare', ['-Action', 'Prepare']);
     assert.ifError(first.error); assert.equal(first.status, 0, first.stderr);
     const { publicKey } = JSON.parse(first.stdout);
     assert.equal(publicKey.kty, 'RSA');
@@ -25,11 +32,11 @@ test('test key handoff: encrypted bridge, DPAPI storage, no overwrite or output 
       { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
     const sealed = Buffer.from(await webcrypto.subtle.encrypt({ name: 'RSA-OAEP' }, key,
       new TextEncoder().encode(secret))).toString('base64');
-    const duplicate = run(['-Action', 'Prepare']);
+    const duplicate = run('reject-duplicate', ['-Action', 'Prepare']);
     assert.equal(duplicate.status, 1); assert.equal(duplicate.stdout, '');
-    const invalid = run(['-Action', 'Complete', '-SealedToken', 'invalid']);
+    const invalid = run('reject-invalid', ['-Action', 'Complete', '-SealedToken', 'invalid']);
     assert.equal(invalid.status, 1); assert.equal(invalid.stdout, '');
-    const completed = run(['-Action', 'Complete', '-SealedToken', sealed]);
+    const completed = run('complete', ['-Action', 'Complete', '-SealedToken', sealed]);
     assert.ifError(completed.error); assert.equal(completed.status, 0, completed.stderr);
     const path = join(dir, '.local', 'record-test-key.dpapi');
     const saved = await readFile(path, 'utf8');
@@ -37,7 +44,7 @@ test('test key handoff: encrypted bridge, DPAPI storage, no overwrite or output 
     const check = command(`$s = ConvertTo-SecureString ([IO.File]::ReadAllText(${quote(path)})); try { [Console]::WriteLine(([Net.NetworkCredential]::new('', $s).Password -ceq ${quote(secret)})) } finally { $s.Dispose() }`);
     assert.ifError(check.error); assert.equal(check.status, 0, check.stderr);
     assert.equal(check.stdout.trim(), 'True');
-    const overwrite = run(['-Action', 'Complete', '-SealedToken', sealed]);
+    const overwrite = run('reject-overwrite', ['-Action', 'Complete', '-SealedToken', sealed]);
     assert.equal(overwrite.status, 1); assert.equal(overwrite.stdout, '');
     assert.equal(await readFile(path, 'utf8'), saved);
     for (const result of [first, duplicate, invalid, completed, overwrite, check]) {

@@ -204,6 +204,16 @@ or activated for actual entries. The old loopback reader remains fixed at port
 destination, credential setup and Android acceptance require separate work and
 authorization. No private plan is copied into this service.
 
+## Windows test execution
+
+`npm test` runs test files sequentially to bound simultaneous PowerShell,
+CNG/DPAPI, and Miniflare processes on Windows CI. Tests still exercise concurrent
+requests within each file. No checks are skipped and subprocess timeouts remain
+unchanged. Reader fixture preparation explicitly imports built-in PowerShell
+modules with module auto-loading disabled, independently of module discovery.
+Handoff diagnostics contain only fixture stage, elapsed time, exit status,
+signal, and spawn error code; they do not contain arguments or key material.
+
 ## Preview the prepared production screen locally
 
 From `hosted-test`, run on Windows:

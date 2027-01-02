@@ -132,6 +132,9 @@ test('record production wrapper: protected fictional fixture, UTF-8, isolation a
     await copyFile(new URL('../read-record-day.ps1', import.meta.url), join(scratch, 'read-record-day.ps1'));
     await writeFile(join(scratch, 'prepare.ps1'), `
 $ErrorActionPreference = 'Stop'
+$PSModuleAutoLoadingPreference = 'None'
+Import-Module "$PSHOME/Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1" -ErrorAction Stop
+Import-Module "$PSHOME/Modules/Microsoft.PowerShell.Management/Microsoft.PowerShell.Management.psd1" -ErrorAction Stop
 $secret = ConvertTo-SecureString '${token}' -AsPlainText -Force
 [IO.File]::WriteAllText((Join-Path $PSScriptRoot '.local/record-production-key.dpapi'), (ConvertFrom-SecureString $secret))
 $secret.Dispose()
