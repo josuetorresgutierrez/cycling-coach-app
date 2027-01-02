@@ -213,6 +213,12 @@ unchanged. Reader fixture preparation explicitly imports built-in PowerShell
 modules with module auto-loading disabled, independently of module discovery.
 Handoff diagnostics contain only fixture stage, elapsed time, exit status,
 signal, and spawn error code; they do not contain arguments or key material.
+The handoff fixture pins the Windows PowerShell executable and its built-in
+module directory, retaining the Windows user context required by CNG/DPAPI.
+An incompatible-module regression exercises the same full handoff and
+no-overwrite checks. Only the disposable script copy adds internal failure
+stage, exception type, and HRESULT diagnostics; exception messages, input
+values, and the operational script remain unchanged.
 
 ## Preview the prepared production screen locally
 

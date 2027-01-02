@@ -1,29 +1,70 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { webcrypto } from 'node:crypto';
 
-test('test key handoff: encrypted bridge, DPAPI storage, no overwrite or output leak', async t => {
+async function verifyHandoff(t, shadowModules = false) {
   if (process.platform !== 'win32') { t.skip('Windows CNG/DPAPI fixture.'); return; }
   const dir = await mkdtemp(join(process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Temp', 'opencode') : tmpdir(), 'coach-test-handoff-'));
   const secret = 'fictional-test-handoff-key-1234567890';
   const quote = value => `'${value.replaceAll("'", "''")}'`;
-  const command = script => spawnSync('powershell', ['-NoProfile', '-EncodedCommand',
-    Buffer.from(script, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: 10000 });
+  const environment = { ...process.env };
+  const shellRoot = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0');
+  const shell = join(shellRoot, 'powershell.exe');
+  // Keep the Windows user context for CNG/DPAPI, not another host's module path.
+  const childEnvironment = () => ({ ...environment, PSModulePath: join(shellRoot, 'Modules') });
+  const command = script => spawnSync(shell, ['-NoProfile', '-EncodedCommand',
+    Buffer.from(script, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: 10000, env: childEnvironment() });
   const run = (stage, args) => {
     const started = performance.now();
-    const result = spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass',
-      '-File', join(dir, 'test-key-handoff.ps1'), ...args], { encoding: 'utf8', timeout: 20000 });
+    const result = spawnSync(shell, ['-NoProfile', '-ExecutionPolicy', 'Bypass',
+      '-File', join(dir, 'test-key-handoff.ps1'), ...args], { encoding: 'utf8', timeout: 20000, env: childEnvironment() });
     // Report fixture stages only; never include arguments, output, or key material.
     t.diagnostic(JSON.stringify({ stage, elapsedMs: Math.round(performance.now() - started),
       status: result.status, signal: result.signal, spawnError: result.error?.code ?? null }));
     return result;
   };
   try {
-    await copyFile(new URL('../test-key-handoff.ps1', import.meta.url), join(dir, 'test-key-handoff.ps1'));
+    if (shadowModules) {
+      const modules = join(dir, 'fixture-modules');
+      const security = join(modules, 'Microsoft.PowerShell.Security');
+      await mkdir(security, { recursive: true });
+      await writeFile(join(security, 'Microsoft.PowerShell.Security.psd1'), `
+@{
+    RootModule = 'Microsoft.PowerShell.Security.psm1'
+    ModuleVersion = '99.0.0'
+    FunctionsToExport = @('ConvertTo-SecureString', 'ConvertFrom-SecureString')
+}
+`);
+      await writeFile(join(security, 'Microsoft.PowerShell.Security.psm1'), `
+function ConvertTo-SecureString { throw 'Fictional incompatible module.' }
+function ConvertFrom-SecureString { throw 'Fictional incompatible module.' }
+Export-ModuleMember -Function ConvertTo-SecureString, ConvertFrom-SecureString
+`);
+      environment.PSModulePath = [modules, join(shellRoot, 'Modules')].join(delimiter);
+    }
+    let fixture = (await readFile(new URL('../test-key-handoff.ps1', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
+    const instrument = (anchor, replacement) => {
+      assert.equal(fixture.split(anchor).length, 2, 'Expected one fixture diagnostic anchor');
+      fixture = fixture.replace(anchor, replacement);
+    };
+    instrument("$ErrorActionPreference = 'Stop'", "$ErrorActionPreference = 'Stop'\n$fixtureStage = 'entry'");
+    for (const [anchor, stage] of [
+      ['$name = ([IO.File]::ReadAllText($statePath)', 'read-state'],
+      ['$key = [Security.Cryptography.CngKey]::Open($name)', 'open-key'],
+      ['$plain = [Text.Encoding]::UTF8.GetString($rsa.Decrypt', 'decrypt'],
+      ['$secure = ConvertTo-SecureString $plain -AsPlainText -Force', 'protect'],
+      ['Write-NewFile $path (ConvertFrom-SecureString -SecureString $secure)', 'save'],
+      ['$key.Delete()\n', 'retire-key']
+    ]) instrument(anchor, `$fixtureStage = '${stage}'\n            ${anchor}`);
+    instrument("    [Console]::Error.WriteLine('Test key handoff unavailable; no existing protected key was replaced.')",
+      "    [Console]::Error.WriteLine(('Fixture failure: stage={0}; type={1}; hresult={2}' -f $fixtureStage, $_.Exception.GetType().FullName, $_.Exception.HResult))\n" +
+      "    [Console]::Error.WriteLine('Test key handoff unavailable; no existing protected key was replaced.')");
+    // Only the disposable copy gains diagnostics; the operational script is unchanged.
+    await writeFile(join(dir, 'test-key-handoff.ps1'), fixture);
     const first = run('prepare', ['-Action', 'Prepare']);
     assert.ifError(first.error); assert.equal(first.status, 0, first.stderr);
     const { publicKey } = JSON.parse(first.stdout);
@@ -63,4 +104,7 @@ test('test key handoff: encrypted bridge, DPAPI storage, no overwrite or output 
     assert.ifError(cleanup.error); assert.equal(cleanup.status, 0, cleanup.stderr);
     await rm(dir, { recursive: true, force: true });
   }
-});
+}
+
+test('test key handoff: encrypted bridge, DPAPI storage, no overwrite or output leak', t => verifyHandoff(t));
+test('test key handoff: inherited incompatible modules cannot alter the fixture', t => verifyHandoff(t, true));
